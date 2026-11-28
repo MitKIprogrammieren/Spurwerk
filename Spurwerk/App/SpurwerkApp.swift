@@ -63,6 +63,7 @@ struct HauptView: View {
         .onChange(of: phase) { _, neu in
             guard neu == .active, let container = recorder.container else { return }
             SpurCache.shared.imVordergrund()
+            recorder.aufwachen()
             Task { await Abgleich.shared.ausstehendeAbgleichen(container: container) }
         }
         .task {

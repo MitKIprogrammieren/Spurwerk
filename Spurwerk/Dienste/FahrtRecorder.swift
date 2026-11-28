@@ -40,6 +40,8 @@ final class FahrtRecorder: NSObject, ObservableObject {
     private var zaunMitte: CLLocation?
     /// Wie viele GPS-Punkte hintereinander bei einem Fußweg schon Autotempo hatten
     private var schnellePunkte = 0
+    /// Wann die letzte Aufnahme endete – Bewegungsdaten davor zählen nicht für einen neuen Start
+    private var letztesEnde = Date.distantPast
 
     // MARK: - Einstellungen
 
@@ -156,6 +158,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
         hintergrundSitzung = nil
         nimmtAuf = false
         startZeit = nil
+        letztesEnde = Date()
 
         guard let fahrt = aktuelleFahrt, let container else { return }
         aktuelleFahrt = nil
@@ -166,7 +169,8 @@ final class FahrtRecorder: NSObject, ObservableObject {
         } else {
             fahrt.punkte = punkte
             fahrt.distanzMeter = liveDistanz
-            fahrt.ende = Date()
+            // Ende = letzter echter Punkt (nicht „jetzt“ – die App kann eingeschlafen gewesen sein)
+            fahrt.ende = punkte.last.map { Date(timeIntervalSince1970: $0.zeit) } ?? Date()
             fahrt.status = .wartet
             fahrt.dichte = mittlererAbstand(punkte)
             fahrt.mussHoch = true
@@ -216,6 +220,17 @@ final class FahrtRecorder: NSObject, ObservableObject {
         fahrt.distanzMeter = liveDistanz
         try? container?.mainContext.save()
         letztesSpeichern = Date()
+    }
+
+    /// App kommt nach vorne: eine automatisch gestartete Aufnahme, die seit über 10 Minuten keinen Punkt
+    /// mehr bekommen hat, hing (App eingeschlafen) → am letzten Punkt abschließen.
+    func aufwachen() {
+        guard nimmtAuf, automatischGestartet else { return }
+        if let alt = punkte.last, Date().timeIntervalSince1970 - alt.zeit > 600 {
+            beenden()
+        } else {
+            stillstandPruefen()
+        }
     }
 
     private func stillstandPruefen() {
@@ -362,7 +377,12 @@ final class FahrtRecorder: NSObject, ObservableObject {
             return
         }
         guard CMMotionActivityManager.isActivityAvailable() else { return }
-        bewegung.queryActivityStarting(from: Date().addingTimeInterval(-300), to: Date(), to: .main) { [weak self] liste, _ in
+        // Nur die letzten 5 Minuten – aber nichts von vor dem Ende der letzten Aufnahme.
+        // Sonst zählt beim Aussteigen die gerade beendete Autofahrt noch als „im Auto“ und es startet
+        // sofort eine neue Aufnahme, die dann bis zur nächsten Fahrt offen bleibt.
+        let ab = max(Date().addingTimeInterval(-300), letztesEnde.addingTimeInterval(60))
+        guard ab < Date() else { return }
+        bewegung.queryActivityStarting(from: ab, to: Date(), to: .main) { [weak self] liste, _ in
             let letzte = liste?.last(where: { $0.confidence != .low })
             let imAuto = letzte?.automotive == true
             let zuFuss = letzte?.walking == true || letzte?.running == true
@@ -401,6 +421,13 @@ final class FahrtRecorder: NSObject, ObservableObject {
                 return
             }
             if let letzter = orte.last { nachAufweckenPruefen(letzter) }
+            return
+        }
+        // Hing die Aufnahme? (App war eingeschlafen, z. B. über Nacht.) Großer Zeitsprung zum letzten Punkt →
+        // alte Aufnahme am letzten Punkt abschließen und die neuen Orte frisch bewerten.
+        if let alt = punkte.last, let neu = orte.last, neu.timestamp.timeIntervalSince1970 - alt.zeit > 600 {
+            beenden()
+            orteEmpfangen(orte)
             return
         }
         let bewegtAb: Double = art == .auto ? 2.5 : 0.7   // m/s
