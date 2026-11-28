@@ -68,7 +68,8 @@ actor SyncArbeiter {
     /// Neu installiert? Holt alle Strecken vom NUC zurück (nur die, die hier fehlen).
     /// Gibt Anzahl und den höchsten Änderungsstand zurück.
     func wiederherstellen(server: URL, fortschritt: @Sendable (Int, Int) async -> Void) async throws -> (anzahl: Int, stand: Double) {
-        let vorhanden = Set(((try? modelContext.fetch(FetchDescriptor<Fahrt>())) ?? []).map(\.id))
+        var vorhanden: [UUID: Fahrt] = [:]
+        for f in (try? modelContext.fetch(FetchDescriptor<Fahrt>())) ?? [] { vorhanden[f.id] = f }
         var ab = 0, neu = 0
         var stand = 0.0
         while true {
@@ -81,7 +82,20 @@ actor SyncArbeiter {
             for e in liste {
                 if let g = e["geaendert"] as? Double { stand = max(stand, g) }
                 guard let text = e["id"] as? String, let uuid = UUID(uuidString: text),
-                      !vorhanden.contains(uuid), let start = e["start"] as? Double else { continue }
+                      let start = e["start"] as? Double else { continue }
+                if let alt = vorhanden[uuid] {
+                    // Schon da – nur übernehmen, wenn der NUC die Strecke korrigiert hat (z. B. geteilt)
+                    guard (e["quelle"] as? String) == "korr", !alt.mussHoch else { continue }
+                    alt.punkte = ((e["punkte"] as? [[Double]]) ?? []).filter { $0.count >= 3 }
+                        .map { Punkt(lat: $0[0], lon: $0[1], zeit: $0[2], genauigkeit: 10, tempo: -1) }
+                    alt.start = Date(timeIntervalSince1970: start)
+                    alt.ende = (e["ende"] as? Double).map { Date(timeIntervalSince1970: $0) }
+                    alt.distanzMeter = e["distanz"] as? Double ?? alt.distanzMeter
+                    if let s = e["spur"] as? String { alt.spur = Polyline.dekodieren(s, faktor: 1e6); alt.spurVersion += 1 }
+                    alt.status = .fertig
+                    neu += 1
+                    continue
+                }
                 let f = Fahrt(start: Date(timeIntervalSince1970: start),
                               art: FahrtArt(rawValue: e["art"] as? String ?? "") ?? .auto)
                 f.id = uuid
