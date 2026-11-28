@@ -43,6 +43,10 @@ final class Abgleich: ObservableObject {
     private func mitServer(_ server: URL, container: ModelContainer) async {
         let sync = SyncArbeiter(modelContainer: container)
         do {
+            // Frisch installiert (keine einzige Strecke)? Erst alles vom NUC zurückholen.
+            if await sync.anzahlLokal() == 0 {
+                try await wiederherstellen(server, sync: sync)
+            }
             let hoch = try await sync.hochladen(server: server) { n, gesamt in
                 await MainActor.run { Abgleich.shared.meldung = "Lade Strecken auf den NUC … \(Format.anzahl(n)) von \(Format.anzahl(gesamt))" }
             }
@@ -58,6 +62,32 @@ final class Abgleich: ObservableObject {
                     ? "NUC legt Strecken auf die Straße: \(Format.anzahl(fertig)) von \(Format.anzahl(gesamt))"
                     : "Alle \(Format.anzahl(gesamt)) Strecken auf dem NUC abgeglichen"
             }
+        } catch {
+            meldung = "NUC: \(error.localizedDescription)"
+        }
+    }
+
+    private func wiederherstellen(_ server: URL, sync: SyncArbeiter) async throws {
+        meldung = "Hole Strecken vom NUC zurück …"
+        let (neu, stand) = try await sync.wiederherstellen(server: server) { n, gesamt in
+            await MainActor.run { Abgleich.shared.meldung = "Hole Strecken vom NUC zurück … \(Format.anzahl(n)) von \(Format.anzahl(gesamt))" }
+        }
+        UserDefaults.standard.set(stand, forKey: "abgeholtBis")
+        meldung = "\(Format.anzahl(neu)) Strecken vom NUC wiederhergestellt"
+        geaendert()
+    }
+
+    /// Fehlende Strecken vom NUC zurückholen (Knopf in den Einstellungen).
+    func allesWiederherstellen(container: ModelContainer) async {
+        guard !laeuft else { return }
+        laeuft = true
+        defer { laeuft = false }
+        guard let server = await erreichbarerSpurServer() else {
+            meldung = "NUC nicht erreichbar – Tailscale an?"
+            return
+        }
+        do {
+            try await wiederherstellen(server, sync: SyncArbeiter(modelContainer: container))
         } catch {
             meldung = "NUC: \(error.localizedDescription)"
         }

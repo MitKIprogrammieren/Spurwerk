@@ -643,6 +643,17 @@ configs:
                       out = [h for h in halte_alle() if h["von"] < bis and (h["bis"] or jetzt) > von
                              and (not arten or ("auto" in arten if h["p"] else any(a != "auto" for a in arten)))]
                       return self._send(200, {"halte": out[-3000:]})
+                  if url.path == "/api/wiederherstellen":
+                      # Alles für ein neu installiertes iPhone – seitenweise, nach Startzeit sortiert
+                      ab = int(q.get("ab", ["0"])[0] or 0)
+                      anzahl = min(int(q.get("anzahl", ["300"])[0] or 300), 1000)
+                      zeilen = db().execute("SELECT id, art, start, ende, distanz, quelle, punkte, status, fehler, spur, geaendert "
+                                            "FROM strecken ORDER BY start, id LIMIT ? OFFSET ?", (anzahl, ab)).fetchall()
+                      gesamt = db().execute("SELECT COUNT(*) FROM strecken").fetchone()[0]
+                      return self._send(200, {"gesamt": gesamt, "strecken": [
+                          {"id": z["id"], "art": z["art"], "start": z["start"], "ende": z["ende"], "distanz": z["distanz"],
+                           "quelle": z["quelle"], "status": z["status"], "fehler": z["fehler"], "spur": z["spur"],
+                           "geaendert": z["geaendert"], "punkte": json.loads(z["punkte"] or "[]")} for z in zeilen]})
                   if url.path == "/api/abholen":
                       seit = float(q.get("seit", ["0"])[0] or 0)
                       zeilen = db().execute("SELECT id, art, start, ende, distanz, quelle, punkte, status, fehler, spur, geaendert FROM strecken "

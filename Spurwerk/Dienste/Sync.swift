@@ -60,6 +60,57 @@ actor SyncArbeiter {
         return gesendet
     }
 
+    /// Wie viele Strecken liegen auf diesem iPhone?
+    func anzahlLokal() -> Int {
+        (try? modelContext.fetchCount(FetchDescriptor<Fahrt>())) ?? 0
+    }
+
+    /// Neu installiert? Holt alle Strecken vom NUC zurück (nur die, die hier fehlen).
+    /// Gibt Anzahl und den höchsten Änderungsstand zurück.
+    func wiederherstellen(server: URL, fortschritt: @Sendable (Int, Int) async -> Void) async throws -> (anzahl: Int, stand: Double) {
+        let vorhanden = Set(((try? modelContext.fetch(FetchDescriptor<Fahrt>())) ?? []).map(\.id))
+        var ab = 0, neu = 0
+        var stand = 0.0
+        while true {
+            var teile = URLComponents(url: server.appendingPathComponent("api/wiederherstellen"), resolvingAgainstBaseURL: false)!
+            teile.queryItems = [URLQueryItem(name: "ab", value: String(ab)), URLQueryItem(name: "anzahl", value: "300")]
+            let antwort = try await Self.holen(teile.url!)
+            let liste = (antwort["strecken"] as? [[String: Any]]) ?? []
+            let gesamt = antwort["gesamt"] as? Int ?? 0
+            if liste.isEmpty { break }
+            for e in liste {
+                if let g = e["geaendert"] as? Double { stand = max(stand, g) }
+                guard let text = e["id"] as? String, let uuid = UUID(uuidString: text),
+                      !vorhanden.contains(uuid), let start = e["start"] as? Double else { continue }
+                let f = Fahrt(start: Date(timeIntervalSince1970: start),
+                              art: FahrtArt(rawValue: e["art"] as? String ?? "") ?? .auto)
+                f.id = uuid
+                f.quelle = e["quelle"] as? String ?? "app"
+                f.punkte = ((e["punkte"] as? [[Double]]) ?? []).filter { $0.count >= 3 }
+                    .map { Punkt(lat: $0[0], lon: $0[1], zeit: $0[2], genauigkeit: 10, tempo: -1) }
+                f.ende = (e["ende"] as? Double).map { Date(timeIntervalSince1970: $0) }
+                f.distanzMeter = e["distanz"] as? Double ?? 0
+                switch e["status"] as? String {
+                case "fertig":
+                    if let s = e["spur"] as? String { f.spur = Polyline.dekodieren(s, faktor: 1e6) }
+                    f.status = .fertig
+                case "fehler":
+                    f.status = .fehler
+                    f.fehlertext = e["fehler"] as? String
+                default:
+                    f.status = .wartet
+                }
+                f.mussHoch = false   // liegt ja schon auf dem NUC
+                modelContext.insert(f)
+                neu += 1
+            }
+            try? modelContext.save()
+            ab += liste.count
+            await fortschritt(ab, gesamt)
+        }
+        return (neu, stand)
+    }
+
     /// Holt die Linien ab, die der NUC seit dem letzten Mal fertig berechnet hat.
     func abholen(server: URL, seit: Double) async throws -> (anzahl: Int, stand: Double) {
         var stand = seit

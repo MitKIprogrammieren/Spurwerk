@@ -108,6 +108,11 @@ struct EinstellungenView: View {
                     Button("Verbindung testen") {
                         Task { await abgleich.verbindungTesten() }
                     }
+                    Button("Fehlende Strecken vom NUC zurückholen") {
+                        guard let container = recorder.container else { return }
+                        Task { await abgleich.allesWiederherstellen(container: container) }
+                    }
+                    .disabled(abgleich.laeuft)
                     Button("Alle offenen Strecken jetzt abgleichen") {
                         guard let container = recorder.container else { return }
                         Task { await abgleich.ausstehendeAbgleichen(container: container, auchFehler: true) }
