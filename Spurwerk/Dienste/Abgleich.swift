@@ -44,7 +44,8 @@ final class Abgleich: ObservableObject {
         let sync = SyncArbeiter(modelContainer: container)
         do {
             // Frisch installiert? Einmalig alles vom NUC zurückholen, was hier fehlt.
-            if !UserDefaults.standard.bool(forKey: "wiederhergestellt1") || (await sync.anzahlLokal()) < 50 {
+            let lokal = await sync.anzahlLokal()
+            if !UserDefaults.standard.bool(forKey: "wiederhergestellt1") || lokal < 50 {
                 try await wiederherstellen(server, sync: sync)
                 UserDefaults.standard.set(true, forKey: "wiederhergestellt1")
             }
