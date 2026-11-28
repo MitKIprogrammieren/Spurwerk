@@ -43,9 +43,10 @@ final class Abgleich: ObservableObject {
     private func mitServer(_ server: URL, container: ModelContainer) async {
         let sync = SyncArbeiter(modelContainer: container)
         do {
-            // Frisch installiert (keine einzige Strecke)? Erst alles vom NUC zurückholen.
-            if await sync.anzahlLokal() == 0 {
+            // Frisch installiert? Einmalig alles vom NUC zurückholen, was hier fehlt.
+            if !UserDefaults.standard.bool(forKey: "wiederhergestellt1") || (await sync.anzahlLokal()) < 50 {
                 try await wiederherstellen(server, sync: sync)
+                UserDefaults.standard.set(true, forKey: "wiederhergestellt1")
             }
             let hoch = try await sync.hochladen(server: server) { n, gesamt in
                 await MainActor.run { Abgleich.shared.meldung = "Lade Strecken auf den NUC … \(Format.anzahl(n)) von \(Format.anzahl(gesamt))" }
