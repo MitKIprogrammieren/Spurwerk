@@ -19,7 +19,8 @@ services:
     environment:
       - TZ=Europe/Berlin
       - PORT=8088
-      - VALHALLA=http://192.168.1.30:8002
+      - VALHALLA=http://192.168.1.43:8002
       - SPURWERK_DB=/data/spurwerk.sqlite
+      - SPURWERK_STAND=stilwechsel-1
     mem_limit: 1g
     init: true

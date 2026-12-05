@@ -251,6 +251,8 @@ function ladeHalte() {
   return halteLaden;
 }
 karte.on("style.load", spurenEinrichten);
+// Absicherung: fehlen nach einem Stilwechsel die Strecken, sobald der Stil fertig ist, wieder anlegen
+karte.on("styledata", () => { if (karte.isStyleLoaded() && !karte.getLayer("kern")) spurenEinrichten(); });
 for (const s of ["kern", "roh"]) {
   karte.on("click", s, (e) => waehle(e.features[0].properties.id));
   karte.on("mouseenter", s, () => (karte.getCanvas().style.cursor = "pointer"));
@@ -331,7 +333,7 @@ function zeigeStil() {
 }
 document.querySelectorAll("[data-stil]").forEach((b) => b.onclick = () => {
   stil = b.dataset.stil; sichere("sw-stil", stil); zeigeStil();
-  karte.setStyle(STILE[stil]());   // „style.load“ legt die Strecken wieder darüber
+  karte.setStyle(STILE[stil](), { diff: false });   // ganz neu laden, damit „style.load“ die Strecken sicher wieder darüberlegt
 });
 zeigeStil();
 

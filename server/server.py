@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("PORT", "8088"))
 DB = os.environ.get("SPURWERK_DB", "/data/spurwerk.sqlite")
-VALHALLA = os.environ.get("VALHALLA", "http://192.168.1.30:8002").rstrip("/")
+VALHALLA = os.environ.get("VALHALLA", "http://192.168.1.43:8002").rstrip("/")
 TOKEN = os.environ.get("SPURWERK_TOKEN", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFIL = {"auto": "auto", "fuss": "pedestrian", "rad": "bicycle", "bus": "bus", "bahn": "bus"}

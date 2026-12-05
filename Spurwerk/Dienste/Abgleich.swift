@@ -7,10 +7,10 @@ import CoreLocation
 final class Abgleich: ObservableObject {
     static let shared = Abgleich()
 
-    static let standardHeim = "http://192.168.1.30:8002"
-    static let standardUnterwegs = "http://nuc-schichtlohn.tail293912.ts.net:8002"
-    static let standardSpurHeim = "http://192.168.1.30:8084"
-    static let standardSpurUnterwegs = "http://nuc-schichtlohn.tail293912.ts.net:8084"
+    static let standardHeim = "http://192.168.1.43:8002"
+    static let standardUnterwegs = "http://nuc-werke.tail293912.ts.net:8002"
+    static let standardSpurHeim = "http://192.168.1.43:8084"
+    static let standardSpurUnterwegs = "http://nuc-werke.tail293912.ts.net:8084"
 
     @Published private(set) var laeuft = false
     @Published private(set) var meldung: String?
