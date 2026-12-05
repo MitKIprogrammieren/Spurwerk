@@ -8,6 +8,7 @@ import bisect
 import json
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -314,7 +315,7 @@ def zeit_aus(text):
 
 
 def haltname(n):
-    n = (n or "").replace(" (Berlin)", "").replace(" [U]", "").replace(" [S]", "")
+    n = re.sub(r"\s*\[[^\]]*\]", "", (n or "").replace(" (Berlin)", ""))
     for vorne in ("S+U ", "U ", "S "):
         if n.startswith(vorne):
             n = n[len(vorne):]
