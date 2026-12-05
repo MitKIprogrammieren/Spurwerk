@@ -162,8 +162,8 @@ actor SyncArbeiter {
                 if f.mussHoch { continue }                 // hier geändert, aber noch nicht hochgeladen
                 let fertig = (e["status"] as? String) == "fertig"
                 // Auch schon fertige Strecken übernehmen: der NUC kann sie verbessert neu berechnet haben
-                // Auf dem NUC korrigierte Punkte (z. B. eine hängende Aufnahme geteilt) mit übernehmen
-                if (e["quelle"] as? String) == "korr", let liste = e["punkte"] as? [[Double]],
+                // Auf dem NUC korrigierte oder nachgetragene Punkte (z. B. Uhrzeit berichtigt) mit übernehmen
+                if ["korr", "hand"].contains(e["quelle"] as? String ?? ""), let liste = e["punkte"] as? [[Double]],
                    let start = e["start"] as? Double {
                     f.punkte = liste.filter { $0.count >= 3 }
                         .map { Punkt(lat: $0[0], lon: $0[1], zeit: $0[2], genauigkeit: 10, tempo: -1) }
