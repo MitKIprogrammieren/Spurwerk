@@ -172,6 +172,8 @@ actor SyncArbeiter {
                     f.distanzMeter = e["distanz"] as? Double ?? f.distanzMeter
                 }
                 if let l = e["linie"] as? String { f.linie = l }
+                // Art auf dem NUC (oder im Browser) geändert, z. B. Auto → Bus: übernehmen
+                if let a = e["art"] as? String, let neuArt = FahrtArt(rawValue: a), neuArt != f.art { f.art = neuArt }
                 if fertig, let s = e["spur"] as? String {
                     f.spur = Polyline.dekodieren(s, faktor: 1e6)
                     f.spurVersion += 1

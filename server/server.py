@@ -799,7 +799,7 @@ class Handler(BaseHTTPRequestHandler):
                                       (seit,)).fetchall()
                 def eintrag(z):
                     e = {"id": z["id"], "status": z["status"], "fehler": z["fehler"], "spur": z["spur"], "geaendert": z["geaendert"],
-                         "linie": z["linie"] or ""}
+                         "linie": z["linie"] or "", "art": z["art"]}
                     if z["quelle"] in ("hand", "korr"):   # nachgetragen bzw. auf dem NUC geteilt – Punkte mitschicken
                         e.update(art=z["art"], start=z["start"], ende=z["ende"], distanz=z["distanz"], quelle=z["quelle"],
                                  punkte=json.loads(z["punkte"] or "[]"))
