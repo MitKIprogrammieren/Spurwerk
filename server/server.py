@@ -736,6 +736,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         q = parse_qs(url.query)
+        if url.path in ("/api/status", "/api/abholen", "/api/bekannt", "/api/wiederherstellen"):
+            print(f"{datetime.now():%H:%M:%S} GET {url.path} von {self.client_address[0]} {url.query[:60]}", flush=True)
         try:
             if url.path in ("/", "/index.html"):
                 with open(os.path.join(HERE, "index.html"), "rb") as f:
@@ -816,6 +818,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "Token fehlt"})
             laenge = int(self.headers.get("Content-Length", "0"))
             daten = json.loads(self.rfile.read(laenge) or b"{}")
+            if url.path in ("/api/hochladen", "/api/loeschen", "/api/neu_abgleichen"):
+                liste = daten.get("strecken", daten.get("ids", []))
+                print(f"{datetime.now():%H:%M:%S} POST {url.path} von {self.client_address[0]}: {len(liste)} Einträge", flush=True)
             if url.path == "/api/hochladen":
                 return self._send(200, {"ok": True, "anzahl": hochladen(daten.get("strecken", []))})
             if url.path == "/api/linien_fein":
