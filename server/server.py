@@ -383,6 +383,9 @@ def oepnv_suchen(punkte, art):
                         abweichung = max(abs(ab - versatz - t0), abs(an - versatz - t1))
                         if abweichung > toleranz:
                             continue
+                        # Eine aufgezeichnete Strecke ist meist eine Fahrt ohne Umstieg:
+                        # jeder Umstieg zählt wie 15 Minuten Zeitabweichung
+                        abweichung += 900 * (len(fahrten) - 1)
                         linie = []
                         for l in fahrten:
                             for f in (l.get("polyline") or {}).get("features", []):
