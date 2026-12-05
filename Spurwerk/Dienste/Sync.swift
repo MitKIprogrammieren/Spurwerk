@@ -92,6 +92,7 @@ actor SyncArbeiter {
                     alt.ende = (e["ende"] as? Double).map { Date(timeIntervalSince1970: $0) }
                     alt.distanzMeter = e["distanz"] as? Double ?? alt.distanzMeter
                     if let s = e["spur"] as? String { alt.spur = Polyline.dekodieren(s, faktor: 1e6); alt.spurVersion += 1 }
+                    if let l = e["linie"] as? String { alt.linie = l }
                     alt.status = .fertig
                     neu += 1
                     continue
@@ -107,6 +108,7 @@ actor SyncArbeiter {
                 switch e["status"] as? String {
                 case "fertig":
                     if let s = e["spur"] as? String { f.spur = Polyline.dekodieren(s, faktor: 1e6) }
+                    if let l = e["linie"] as? String { f.linie = l }
                     f.status = .fertig
                 case "fehler":
                     f.status = .fehler
@@ -169,6 +171,7 @@ actor SyncArbeiter {
                     f.ende = (e["ende"] as? Double).map { Date(timeIntervalSince1970: $0) }
                     f.distanzMeter = e["distanz"] as? Double ?? f.distanzMeter
                 }
+                if let l = e["linie"] as? String { f.linie = l }
                 if fertig, let s = e["spur"] as? String {
                     f.spur = Polyline.dekodieren(s, faktor: 1e6)
                     f.spurVersion += 1

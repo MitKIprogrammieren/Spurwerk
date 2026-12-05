@@ -20,7 +20,7 @@ enum FahrtStatus: String {
 
 /// Womit die Strecke zurückgelegt wurde – bestimmt Farbe und welche Wege Valhalla benutzen darf.
 enum FahrtArt: String, CaseIterable, Identifiable {
-    case auto, fuss, rad
+    case auto, fuss, rad, bus, bahn
 
     var id: String { rawValue }
 
@@ -29,14 +29,30 @@ enum FahrtArt: String, CaseIterable, Identifiable {
         case .auto: "Auto"
         case .fuss: "Zu Fuß"
         case .rad: "Fahrrad"
+        case .bus: "Bus"
+        case .bahn: "Bahn"
         }
     }
+
+    /// Kurzname für die Filterleiste
+    var kurz: String {
+        switch self {
+        case .fuss: "Fuß"
+        case .rad: "Rad"
+        default: name
+        }
+    }
+
+    /// Öffentliche Verkehrsmittel: der NUC sucht die Linie über die BVG-/DB-Fahrplanauskunft
+    var oeffentlich: Bool { self == .bus || self == .bahn }
 
     var symbol: String {
         switch self {
         case .auto: "car.fill"
         case .fuss: "figure.walk"
         case .rad: "bicycle"
+        case .bus: "bus.fill"
+        case .bahn: "tram.fill"
         }
     }
 
@@ -46,6 +62,7 @@ enum FahrtArt: String, CaseIterable, Identifiable {
         case .auto: "auto"
         case .fuss: "pedestrian"
         case .rad: "bicycle"
+        case .bus, .bahn: "bus"   // Bahn legt der NUC auf die Linie (Fahrplan), lokal geht nur Bus
         }
     }
 
@@ -55,6 +72,8 @@ enum FahrtArt: String, CaseIterable, Identifiable {
         case .auto: 300
         case .fuss: 150
         case .rad: 200
+        case .bus: 300
+        case .bahn: 500
         }
     }
 }
@@ -81,6 +100,8 @@ final class Fahrt {
     /// Fahrtenbuch: arbeit, privat, dienstlich oder leer
     var zweck: String = ""
     var notiz: String = ""
+    /// Bus/Bahn: gefundene Linie, z. B. „U8 Hermannplatz → Alexanderplatz“ (vom NUC)
+    var linie: String = ""
 
     init(start: Date, art: FahrtArt = .auto) {
         self.start = start

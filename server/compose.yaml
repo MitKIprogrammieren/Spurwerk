@@ -47,8 +47,13 @@ configs:
       VALHALLA = os.environ.get("VALHALLA", "http://192.168.1.30:8002").rstrip("/")
       TOKEN = os.environ.get("SPURWERK_TOKEN", "")
       HERE = os.path.dirname(os.path.abspath(__file__))
-      PROFIL = {"auto": "auto", "fuss": "pedestrian", "rad": "bicycle"}
-      MINDEST = {"auto": 300, "fuss": 150, "rad": 200}
+      PROFIL = {"auto": "auto", "fuss": "pedestrian", "rad": "bicycle", "bus": "bus", "bahn": "bus"}
+      MINDEST = {"auto": 300, "fuss": 150, "rad": 200, "bus": 300, "bahn": 500}
+      # Bus und Bahn: der echte Linienverlauf kommt aus der Fahrplanauskunft (erst BVG, dann DB für ganz Deutschland)
+      OEPNV = [u.strip().rstrip("/") for u in os.environ.get(
+          "OEPNV", "https://v6.bvg.transport.rest,https://v6.db.transport.rest").split(",") if u.strip()]
+      BAHN_PRODUKTE = {"subway", "suburban", "tram", "regional", "regionalExpress", "express", "national",
+                       "nationalExpress", "ferry"}
 
       _lokal = threading.local()
 
@@ -82,6 +87,8 @@ configs:
               db().execute("ALTER TABLE strecken ADD COLUMN start_lat REAL")
               db().execute("ALTER TABLE strecken ADD COLUMN start_lon REAL")
               db().execute("UPDATE strecken SET ziel_lat=NULL")
+          if "linie" not in spalten:   # Bus/Bahn: z. B. „U8 Hermannplatz → Alexanderplatz“
+              db().execute("ALTER TABLE strecken ADD COLUMN linie TEXT")
           # Abgleich, der beim letzten Beenden mitten drin war, neu anstoßen
           db().execute("UPDATE strecken SET status='wartet' WHERE status='laeuft'")
           db().commit()
@@ -290,12 +297,156 @@ configs:
           return linie
 
 
-      def speichere_spur(sid, spur, dichte=None):
+      def speichere_spur(sid, spur, dichte=None, linie=None):
           fein = kodieren(vereinfachen(spur, 4))
           grob = kodieren(vereinfachen(spur, 35))
-          db().execute("UPDATE strecken SET status='fertig', fehler=NULL, spur=?, fein=?, grob=?, dichte=COALESCE(?, dichte), geaendert=? WHERE id=?",
-                       (kodieren(spur, 1e6), fein, grob, dichte, time.time(), sid))
+          db().execute("UPDATE strecken SET status='fertig', fehler=NULL, spur=?, fein=?, grob=?, dichte=COALESCE(?, dichte), "
+                       "linie=COALESCE(?, linie), geaendert=? WHERE id=?",
+                       (kodieren(spur, 1e6), fein, grob, dichte, linie, time.time(), sid))
           db().commit()
+
+      # ---------------------------------------------------------------- Bus und Bahn (BVG / DB)
+
+      _letzte_anfrage = [0.0]
+      _anfrage_sperre = threading.Lock()
+
+
+      def fahrplan(basis, pfad, **param):
+          """GET an die Fahrplanauskunft – höchstens etwa eine Anfrage pro Sekunde (BVG erlaubt 100/min)."""
+          with _anfrage_sperre:
+              warte = 0.8 - (time.time() - _letzte_anfrage[0])
+              if warte > 0:
+                  time.sleep(warte)
+              _letzte_anfrage[0] = time.time()
+          teile = "&".join(f"{k}={urllib.request.quote(str(v))}" for k, v in param.items())
+          req = urllib.request.Request(f"{basis}{pfad}?{teile}", headers={"User-Agent": "Spurwerk (privat)"})
+          try:
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  return json.loads(r.read())
+          except Exception as e:  # noqa: BLE001 – Fahrplan ist ein Zusatz, nie ein Grund zum Abbruch
+              raise RuntimeError(f"Fahrplan: {e}") from None
+
+
+      def iso(t):
+          return datetime.utcfromtimestamp(t).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+      def zeit_aus(text):
+          try:
+              return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() if text else None
+          except ValueError:
+              return None
+
+
+      def haltname(n):
+          n = (n or "").replace(" (Berlin)", "").replace(" [U]", "").replace(" [S]", "")
+          for vorne in ("S+U ", "U ", "S "):
+              if n.startswith(vorne):
+                  n = n[len(vorne):]
+          return n.strip()
+
+
+      def haltestellen(basis, p):
+          liste = fahrplan(basis, "/locations/nearby", latitude=round(p[0], 6), longitude=round(p[1], 6),
+                           results=4, distance=700, stops="true", poi="false", linesOfStops="false", language="de")
+          return [h["id"] for h in liste if h.get("type") in ("stop", "station") and h.get("id")][:2]
+
+
+      def oepnv_suchen(punkte, art):
+          """Sucht die tatsächlich gefahrene Verbindung (Start-/Endhalt + Uhrzeit) und gibt
+          (Linienverlauf, Name) zurück – oder None. Liegt die Fahrt so weit zurück, dass der Fahrplan sie nicht
+          mehr kennt, wird derselbe Wochentag zur selben Uhrzeit in den nächsten Tagen genommen (gleicher Linienweg)."""
+          if len(punkte) < 2:
+              return None
+          a, b = punkte[0], punkte[-1]
+          t0, t1 = a[2], b[2]
+          if abstand(a, b) < 300 or t1 <= t0:
+              return None
+          jetzt = time.time()
+          woche = 7 * 86400
+          versuche = [(0, 30 * 60)]
+          if t0 < jetzt + 86400:
+              versuche.append((math.ceil((jetzt + 3600 - t0) / woche) * woche, 75 * 60))
+          for basis in OEPNV:
+              try:
+                  von, nach = haltestellen(basis, a), haltestellen(basis, b)
+              except RuntimeError:
+                  continue
+              if not von or not nach:
+                  continue
+              for versatz, toleranz in versuche:
+                  if versatz == 0 and t0 < jetzt - 60 * 86400:
+                      continue   # so alte Fahrpläne kennt die Auskunft nicht mehr
+                  bester = None
+                  for v in von:
+                      for n in nach:
+                          if v == n:
+                              continue
+                          param = dict(**{"from": v}, to=n, departure=iso(t0 + versatz - 20 * 60), results=6,
+                                       polylines="true", stopovers="false", tickets="false", remarks="false",
+                                       language="de", transfers=2)
+                          if art == "bahn":
+                              param["bus"] = "false"
+                          try:
+                              antwort = fahrplan(basis, "/journeys", **param)
+                          except RuntimeError:
+                              continue
+                          for j in antwort.get("journeys", []):
+                              fahrten = [l for l in j.get("legs", []) if not l.get("walking") and l.get("line")]
+                              if not fahrten:
+                                  continue
+                              produkte = {l["line"].get("product") for l in fahrten}
+                              if art == "bus" and produkte != {"bus"}:
+                                  continue
+                              if art == "bahn" and not produkte <= BAHN_PRODUKTE:
+                                  continue
+                              ab = zeit_aus(fahrten[0].get("departure") or fahrten[0].get("plannedDeparture"))
+                              an = zeit_aus(fahrten[-1].get("arrival") or fahrten[-1].get("plannedArrival"))
+                              if ab is None or an is None:
+                                  continue
+                              abweichung = max(abs(ab - versatz - t0), abs(an - versatz - t1))
+                              if abweichung > toleranz:
+                                  continue
+                              linie = []
+                              for l in fahrten:
+                                  for f in (l.get("polyline") or {}).get("features", []):
+                                      k = (f.get("geometry") or {}).get("coordinates")
+                                      if k and len(k) >= 2:
+                                          q = (k[1], k[0])
+                                          if not linie or linie[-1] != q:
+                                              linie.append(q)
+                              if len(linie) < 2 or abstand(linie[0], a) > 1200 or abstand(linie[-1], b) > 1200:
+                                  continue
+                              namen = []
+                              for l in fahrten:
+                                  nm = l["line"].get("name") or ""
+                                  if nm and nm not in namen:
+                                      namen.append(nm.replace("Bus ", "").replace("STR ", ""))
+                              name = f"{' · '.join(namen)} {haltname(fahrten[0]['origin'].get('name'))} → " \
+                                     f"{haltname(fahrten[-1]['destination'].get('name'))}"
+                              if bester is None or abweichung < bester[0]:
+                                  bester = (abweichung, linie, name.strip())
+                  if bester:
+                      return bester[1], bester[2]
+          return None
+
+
+      def oepnv_abgleichen(punkte, art):
+          """Bus/Bahn auf die Linie legen. Ohne Treffer: Bus über die Straße (Valhalla-Profil „bus“),
+          Bahn als vereinfachte GPS-Linie (Schienen kennt Valhalla nicht)."""
+          try:
+              treffer = oepnv_suchen(punkte, art)
+          except Exception:  # noqa: BLE001
+              treffer = None
+          if treffer:
+              return treffer[0], mittlerer_abstand(punkte), treffer[1]
+          if art == "bus":
+              spur, dichte = abgleichen(punkte, "bus")
+              return spur, dichte, None
+          roh = [(p[0], p[1]) for p in punkte]
+          if len(roh) < 2:
+              raise RuntimeError("Zu wenige GPS-Punkte")
+          return vereinfachen(roh, 15), mittlerer_abstand(punkte), None
 
 
       _stand = {"laeuft": False, "fertig_seit_start": 0, "fehler": None}
@@ -451,6 +602,11 @@ configs:
                   punkte = json.loads(z["punkte"] or "[]")
                   mit_anfang = anfang_ergaenzen(z, punkte)
                   try:
+                      if z["art"] in ("bus", "bahn"):
+                          spur, dichte, linie = oepnv_abgleichen(punkte, z["art"])
+                          speichere_spur(z["id"], spur, dichte, linie or "")
+                          _stand["fertig_seit_start"] += 1
+                          continue
                       spur, dichte = abgleichen(punkte, z["art"])
                       if mit_anfang is not punkte:
                           # Ergänzten Anfang nur nehmen, wenn er kein Umweg ist (höchstens 1,6 × Luftlinie + 150 m)
@@ -510,7 +666,7 @@ configs:
 
       def zeile_meta(z):
           return {"id": z["id"], "art": z["art"], "start": z["start"], "ende": z["ende"], "distanz": z["distanz"],
-                  "quelle": z["quelle"], "status": z["status"],
+                  "quelle": z["quelle"], "status": z["status"], "linie": z["linie"] or "",
                   "geschaetzt": bool(z["dichte"] and z["dichte"] > 150)}
 
 
@@ -613,7 +769,7 @@ configs:
                       sql, args = bereich(q)
                       grenze = min(int(q.get("limit", ["200"])[0]), 2000)
                       versatz = int(q.get("offset", ["0"])[0])
-                      zeilen = db().execute(f"SELECT id, art, start, ende, distanz, quelle, status, dichte FROM strecken WHERE {sql} ORDER BY start DESC LIMIT ? OFFSET ?",
+                      zeilen = db().execute(f"SELECT id, art, start, ende, distanz, quelle, status, dichte, linie FROM strecken WHERE {sql} ORDER BY start DESC LIMIT ? OFFSET ?",
                                             args + [grenze, versatz]).fetchall()
                       return self._send(200, {"strecken": [zeile_meta(z) for z in zeilen]})
                   if url.path == "/api/summen":
@@ -647,20 +803,22 @@ configs:
                       # Alles für ein neu installiertes iPhone – seitenweise, nach Startzeit sortiert
                       ab = int(q.get("ab", ["0"])[0] or 0)
                       anzahl = min(int(q.get("anzahl", ["300"])[0] or 300), 1000)
-                      zeilen = db().execute("SELECT id, art, start, ende, distanz, quelle, punkte, status, fehler, spur, geaendert "
+                      zeilen = db().execute("SELECT id, art, start, ende, distanz, quelle, punkte, status, fehler, spur, geaendert, linie "
                                             "FROM strecken ORDER BY start, id LIMIT ? OFFSET ?", (anzahl, ab)).fetchall()
                       gesamt = db().execute("SELECT COUNT(*) FROM strecken").fetchone()[0]
                       return self._send(200, {"gesamt": gesamt, "strecken": [
                           {"id": z["id"], "art": z["art"], "start": z["start"], "ende": z["ende"], "distanz": z["distanz"],
                            "quelle": z["quelle"], "status": z["status"], "fehler": z["fehler"], "spur": z["spur"],
-                           "geaendert": z["geaendert"], "punkte": json.loads(z["punkte"] or "[]")} for z in zeilen]})
+                           "geaendert": z["geaendert"], "linie": z["linie"] or "",
+                           "punkte": json.loads(z["punkte"] or "[]")} for z in zeilen]})
                   if url.path == "/api/abholen":
                       seit = float(q.get("seit", ["0"])[0] or 0)
-                      zeilen = db().execute("SELECT id, art, start, ende, distanz, quelle, punkte, status, fehler, spur, geaendert FROM strecken "
+                      zeilen = db().execute("SELECT id, art, start, ende, distanz, quelle, punkte, status, fehler, spur, geaendert, linie FROM strecken "
                                             "WHERE geaendert > ? AND status IN ('fertig','fehler') ORDER BY geaendert LIMIT 500",
                                             (seit,)).fetchall()
                       def eintrag(z):
-                          e = {"id": z["id"], "status": z["status"], "fehler": z["fehler"], "spur": z["spur"], "geaendert": z["geaendert"]}
+                          e = {"id": z["id"], "status": z["status"], "fehler": z["fehler"], "spur": z["spur"], "geaendert": z["geaendert"],
+                               "linie": z["linie"] or ""}
                           if z["quelle"] in ("hand", "korr"):   # nachgetragen bzw. auf dem NUC geteilt – Punkte mitschicken
                               e.update(art=z["art"], start=z["start"], ende=z["ende"], distanz=z["distanz"], quelle=z["quelle"],
                                        punkte=json.loads(z["punkte"] or "[]"))
@@ -720,7 +878,7 @@ configs:
       <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
       <style>
       :root{--bg:#1b1d22;--panel:#26282d;--panel2:#2f3238;--ink:#f1efe8;--mute:#b4b2a9;--dim:#888780;--line:#3a3d44;
-      --auto:#1D9E75;--autoH:#5DCAA5;--fuss:#7F77DD;--fussH:#AFA9EC;--rad:#D85A30;--radH:#F0997B}
+      --auto:#1D9E75;--autoH:#5DCAA5;--fuss:#7F77DD;--fussH:#AFA9EC;--rad:#D85A30;--radH:#F0997B;--bus:#D9A92B;--busH:#F2CF6B;--bahn:#2F7FD1;--bahnH:#7DB5EE}
       *{box-sizing:border-box}
       html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
       button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
@@ -743,7 +901,7 @@ configs:
       .schwebe{position:absolute;z-index:500;background:rgba(38,40,45,.94);backdrop-filter:blur(8px);border-radius:18px;padding:10px 12px}
       #artFilter{top:12px;left:12px;display:flex;gap:2px;padding:4px;border-radius:999px}
       #artFilter button{padding:6px 12px;border-radius:999px;font-size:13px}
-      #artFilter button[data-art=""]{color:var(--ink)}#artFilter button[data-art=auto]{color:var(--autoH)}#artFilter button[data-art=fuss]{color:var(--fussH)}#artFilter button[data-art=rad]{color:var(--radH)}
+      #artFilter button[data-art=""]{color:var(--ink)}#artFilter button[data-art=auto]{color:var(--autoH)}#artFilter button[data-art=fuss]{color:var(--fussH)}#artFilter button[data-art=rad]{color:var(--radH)}#artFilter button[data-art=bus]{color:var(--busH)}#artFilter button[data-art=bahn]{color:var(--bahnH)}
       #artFilter button.an{background:var(--ink);color:#111}
       #summe{bottom:16px;left:12px;min-width:250px}
       .kacheln{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
@@ -753,6 +911,8 @@ configs:
       .k-auto{background:#213a31}.k-auto small{color:var(--autoH)}
       .k-fuss{background:#2d2b45}.k-fuss small{color:var(--fussH)}
       .k-rad{background:#3d2720}.k-rad small{color:var(--radH)}
+      .k-bus{background:#3a3220}.k-bus small{color:var(--busH)}
+      .k-bahn{background:#1e2e42}.k-bahn small{color:var(--bahnH)}
       #stand{font-size:12px;color:var(--dim);margin-top:8px}
       #liste{position:absolute;inset:0;overflow:auto;padding:16px;display:none}
       .listeInnen{max-width:820px;margin:0 auto}
@@ -796,7 +956,7 @@ configs:
       <main>
         <div id="karte"></div>
         <div class="schwebe" id="artFilter">
-          <button data-art="" class="an">Alle</button><button data-art="auto">Auto</button><button data-art="fuss">Fuß</button><button data-art="rad">Rad</button>
+          <button data-art="" class="an">Alle</button><button data-art="auto">Auto</button><button data-art="fuss">Fuß</button><button data-art="rad">Rad</button><button data-art="bus">Bus</button><button data-art="bahn">Bahn</button>
         </div>
         <div class="schwebe" id="stilWahl">
           <button data-stil="spurwerk">Spurwerk</button><button data-stil="schwarz">Schwarz</button><button data-stil="hell">Hell</button><button data-stil="bunt">Bunt</button>
@@ -808,8 +968,8 @@ configs:
       <script>
       {
       const $$ = (id) => document.getElementById(id);
-      const FARBE = { auto: ["#1D9E75", "#5DCAA5"], fuss: ["#7F77DD", "#AFA9EC"], rad: ["#D85A30", "#F0997B"] };
-      const NAME = { auto: "Auto", fuss: "Zu Fuß", rad: "Fahrrad" };
+      const FARBE = { auto: ["#1D9E75", "#5DCAA5"], fuss: ["#7F77DD", "#AFA9EC"], rad: ["#D85A30", "#F0997B"], bus: ["#D9A92B", "#F2CF6B"], bahn: ["#2F7FD1", "#7DB5EE"] };
+      const NAME = { auto: "Auto", fuss: "Zu Fuß", rad: "Fahrrad", bus: "Bus", bahn: "Bahn" };
       const TOKEN = new URLSearchParams(location.search).get("token") || localStorage.getItem("sw-token") || "";
       if (TOKEN) localStorage.setItem("sw-token", TOKEN);
       const merk = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
@@ -915,7 +1075,7 @@ configs:
       karte.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
       let daten = { type: "FeatureCollection", features: [] }, ladeNr = 0, grenzenAlt = null;
-      const FARB_AUSDRUCK = (i) => ["match", ["get", "a"], "fuss", FARBE.fuss[i], "rad", FARBE.rad[i], FARBE.auto[i]];
+      const FARB_AUSDRUCK = (i) => ["match", ["get", "a"], "fuss", FARBE.fuss[i], "rad", FARBE.rad[i], "bus", FARBE.bus[i], "bahn", FARBE.bahn[i], FARBE.auto[i]];
 
       function spurenEinrichten() {
         if (!karte.getSource("spuren")) karte.addSource("spuren", { type: "geojson", data: daten });
@@ -1050,7 +1210,7 @@ configs:
       async function ladeSummen() {
         try {
           const d = await api(`/api/summen?$${abfrage()}`);
-          const arten = ["auto", "fuss", "rad"].filter((a) => d[a] || a !== "rad");
+          const arten = ["auto", "fuss", "rad", "bus", "bahn"].filter((a) => d[a] || a === "auto" || a === "fuss");
           $$("kacheln").innerHTML = arten.map((a) => `<div class="kachel k-$${a}"><small>$${NAME[a]}$${d[a] ? " · " + d[a].anzahl : ""}</small><b>$${km(d[a]?.meter || 0)}</b></div>`).join("");
         } catch (e) { $$("kacheln").innerHTML = `<div class="leer">$${esc(e.message)}</div>`; }
       }
@@ -1079,7 +1239,7 @@ configs:
           const h = halteNach[s.id];
           if (h) html.push(`<div class="zeile halt" data-halt="$${esc(s.id)}"><span class="hp$${h.p ? "" : " h"}">$${h.p ? "P" : ""}</span><div class="t">$${haltTitel(h)}<small>$${haltZeit(h)}</small></div></div>`);
           const marke = s.status === "fertig" ? (s.geschaetzt ? '<span class="marke">geschätzt</span>' : "") : s.status === "fehler" ? '<span class="marke f">ohne Straße</span>' : '<span class="marke w">wartet</span>';
-          html.push(`<div class="zeile" data-id="$${esc(s.id)}"><span class="punkt" style="background:$${(FARBE[s.art] || FARBE.auto)[1]}"></span><div class="t">$${uhr(s.start)} – $${uhr(s.ende)} · $${NAME[s.art] || s.art}<small>$${dauer(s.ende - s.start)}$${s.quelle === "google" ? " · aus Google-Zeitachse" : ""}</small></div>$${marke}<b>$${km(s.distanz)}</b></div>`);
+          html.push(`<div class="zeile" data-id="$${esc(s.id)}"><span class="punkt" style="background:$${(FARBE[s.art] || FARBE.auto)[1]}"></span><div class="t">$${uhr(s.start)} – $${uhr(s.ende)} · $${NAME[s.art] || s.art}<small>$${dauer(s.ende - s.start)}$${s.linie ? " · " + esc(s.linie) : ""}$${s.quelle === "google" ? " · aus Google-Zeitachse" : ""}</small></div>$${marke}<b>$${km(s.distanz)}</b></div>`);
         }
         $$("listeInnen").insertAdjacentHTML("beforeend", html.join("") || (neu ? '<div class="leer">Keine Strecken in diesem Zeitraum.</div>' : ""));
         $$("listeInnen").dataset.letzterTag = letzterTag;

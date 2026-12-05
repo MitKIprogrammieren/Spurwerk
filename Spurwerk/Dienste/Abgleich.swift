@@ -167,6 +167,7 @@ final class Abgleich: ObservableObject {
         for (nr, id) in offen.enumerated() {
             if nr % 10 == 0 { meldung = "Lege Strecken auf die Straße … \(nr + 1) von \(offen.count)" }
             guard let (punkte, art) = await arbeiter.punkte(id) else { continue }
+            if art == .bahn { continue }   // Schienen kennt Valhalla nicht – wartet auf den NUC
             do {
                 let spur = try await client.abgleichen(punkte, art: art)
                 await arbeiter.ergebnis(id, spur: spur, fehler: nil)

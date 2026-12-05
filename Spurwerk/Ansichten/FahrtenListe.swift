@@ -182,6 +182,11 @@ struct FahrtZeile: View {
                     .font(.headline)
                 Text("\(Format.km(fahrt.distanzMeter)) · \(Format.dauer(fahrt.dauer))\(fahrt.geschaetzt ? " · geschätzt" : "")")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if !fahrt.linie.isEmpty {
+                    Text(fahrt.linie)
+                        .font(.caption).foregroundStyle(fahrt.art.hell)
+                        .lineLimit(1)
+                }
             }
             Spacer()
             if fahrt.quelle == "google" {
@@ -249,6 +254,11 @@ struct FahrtDetail: View {
                     if let c = recorder.container { Task { await abgleich.ausstehendeAbgleichen(container: c) } }
                 })) {
                     ForEach(FahrtArt.allCases) { Label($0.name, systemImage: $0.symbol).tag($0) }
+                }
+                if fahrt.art.oeffentlich {
+                    LabeledContent("Linie", value: fahrt.linie.isEmpty
+                                   ? (fahrt.status == .fertig ? "nicht im Fahrplan gefunden" : "wird beim NUC gesucht …")
+                                   : fahrt.linie)
                 }
                 if fahrt.geschaetzt {
                     LabeledContent("Genauigkeit", value: "geschätzt (Punkte alle \(Int(fahrt.dichte)) m)")

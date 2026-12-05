@@ -123,7 +123,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
         nimmtAuf = true
 
         switch art {
-        case .auto:
+        case .auto, .bus, .bahn:
             manager.activityType = .automotiveNavigation
             manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             manager.distanceFilter = 5
@@ -249,7 +249,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
                 beenden()
                 if automatikFuss { starten(.fuss, automatisch: true) }
             }
-        case .fuss, .rad:
+        case .fuss, .rad, .bus, .bahn:
             if jetzt.timeIntervalSince(letzteBewegung) > 300 {
                 beenden()
             } else if jetzt.timeIntervalSince(start) > 180 && liveDistanz < 100 {

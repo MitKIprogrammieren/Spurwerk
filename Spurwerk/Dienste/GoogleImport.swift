@@ -253,7 +253,12 @@ enum GoogleImport {
         }
         if t.contains("walk") || t.contains("running") || t.contains("hiking") || t.contains("on foot") { return .fuss }
         if t.contains("cycl") || t.contains("bik") { return .rad }
-        return nil // Bus, Bahn, Flug usw. werden nicht übernommen
+        if t.contains("bus") || t.contains("coach") { return .bus }
+        if t.contains("subway") || t.contains("underground") || t.contains("metro") || t.contains("tram")
+            || t.contains("train") || t.contains("rail") || t.contains("s-bahn") || t.contains("u-bahn") {
+            return .bahn
+        }
+        return nil // Flug, Fähre usw. werden nicht übernommen
     }
 
     /// Erkennt „geo:52.4,13.4“, „52.4°, 13.4°“ und {"latLng": "..."}.

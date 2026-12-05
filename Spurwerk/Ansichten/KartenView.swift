@@ -3,7 +3,7 @@ import SwiftData
 import MapKit
 
 extension FahrtArt {
-    /// Grundfarbe (Schein, Symbole): Auto türkis, zu Fuß lila, Fahrrad korallrot.
+    /// Grundfarbe (Schein, Symbole): Auto türkis, zu Fuß lila, Fahrrad korallrot, Bus gelb, Bahn blau.
     var farbe: Color { Color(uiColor: uiFarbe) }
     var hell: Color { Color(uiColor: uiHell) }
 
@@ -12,6 +12,8 @@ extension FahrtArt {
         case .auto: UIColor(red: 0.11, green: 0.62, blue: 0.46, alpha: 1)
         case .fuss: UIColor(red: 0.50, green: 0.47, blue: 0.87, alpha: 1)
         case .rad: UIColor(red: 0.85, green: 0.35, blue: 0.19, alpha: 1)
+        case .bus: UIColor(red: 0.85, green: 0.66, blue: 0.17, alpha: 1)
+        case .bahn: UIColor(red: 0.18, green: 0.50, blue: 0.82, alpha: 1)
         }
     }
 
@@ -21,6 +23,8 @@ extension FahrtArt {
         case .auto: UIColor(red: 0.36, green: 0.79, blue: 0.65, alpha: 1)
         case .fuss: UIColor(red: 0.69, green: 0.66, blue: 0.93, alpha: 1)
         case .rad: UIColor(red: 0.94, green: 0.60, blue: 0.48, alpha: 1)
+        case .bus: UIColor(red: 0.95, green: 0.81, blue: 0.42, alpha: 1)
+        case .bahn: UIColor(red: 0.49, green: 0.71, blue: 0.93, alpha: 1)
         }
     }
 
@@ -30,6 +34,8 @@ extension FahrtArt {
         case .auto: Color(red: 0.13, green: 0.21, blue: 0.18)
         case .fuss: Color(red: 0.18, green: 0.17, blue: 0.27)
         case .rad: Color(red: 0.25, green: 0.16, blue: 0.13)
+        case .bus: Color(red: 0.23, green: 0.20, blue: 0.13)
+        case .bahn: Color(red: 0.12, green: 0.18, blue: 0.26)
         }
     }
 }
@@ -758,7 +764,7 @@ struct TagesKarte: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            let arten = FahrtArt.allCases.filter { $0 != .rad || wert(.rad) > 0 }
+            let arten = FahrtArt.allCases.filter { $0 == .auto || $0 == .fuss || wert($0) > 0 }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(arten) { art in
                     VStack(alignment: .leading, spacing: 2) {
@@ -790,7 +796,7 @@ struct TagesKarte: View {
                         .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("Aufnahme starten").font(.subheadline.weight(.semibold))
-                        Text(abgleich.meldung ?? (recorder.automatik ? "Automatik an · lange drücken für Fuß/Rad" : "Lange drücken für Fuß/Rad"))
+                        Text(abgleich.meldung ?? (recorder.automatik ? "Automatik an · lange drücken für Fuß, Rad, Bus, Bahn" : "Lange drücken für Fuß, Rad, Bus, Bahn"))
                             .font(.caption).foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
@@ -864,7 +870,7 @@ struct ArtFilter: View {
         HStack(spacing: 4) {
             knopf(nil, text: "Alle", symbol: nil)
             ForEach(FahrtArt.allCases) { art in
-                knopf(art, text: art == .fuss ? "Fuß" : (art == .rad ? "Rad" : art.name), symbol: art.symbol)
+                knopf(art, text: art.kurz, symbol: art.symbol)
             }
         }
         .padding(5)
@@ -878,7 +884,8 @@ struct ArtFilter: View {
         } label: {
             HStack(spacing: 4) {
                 if let symbol { Image(systemName: symbol) }
-                Text(text)
+                // Sechs Knöpfe passen nur mit Symbolen – den Namen gibt es für „Alle“ und die gewählte Art
+                if art == nil || aktiv { Text(text).lineLimit(1).fixedSize() }
             }
             .font(.caption.weight(.medium))
             .frame(maxWidth: .infinity, minHeight: 32)
