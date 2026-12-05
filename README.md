@@ -33,6 +33,7 @@ Test: `http://192.168.1.30:8002/status`
 ## Spurwerk-Server (NUC)
 
 `server/` – Stack `spurwerk` auf dem NUC, Port **8084** (Browser: http://192.168.1.30:8084).
+Der Container holt `server.py` und `index.html` bei jedem Start aus diesem Repo (Branch main) – nach einem Push reicht ein Neustart des Stacks.
 Speichert alle Strecken (SQLite unter /opt/stacks/spurwerk/daten), legt wartende Strecken selbst mit Valhalla
 auf die Straße und zeigt Karte + Streckenliste im Browser (Tag/Woche/Monat/Jahr/Alles).
 Die App lädt neue/geänderte Strecken hoch (`/api/hochladen`) und holt fertige Linien ab (`/api/abholen`).
