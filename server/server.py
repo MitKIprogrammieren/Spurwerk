@@ -410,6 +410,29 @@ def oepnv_suchen(punkte, art):
     return None
 
 
+def nachbarn_ergaenzen(sid, punkte):
+    """U-Bahn & Co.: unter der Erde fehlt GPS, die Aufzeichnung beginnt oft erst ein paar Stationen später.
+    Endet kurz davor (≤ 15 min, ≤ 3 km) eine andere Strecke, ist deren Ende der echte Einstieg – genauso
+    beim Ausstieg mit dem Anfang der nächsten Strecke. Nur für die Fahrplansuche, die GPS-Punkte bleiben."""
+    if len(punkte) < 1:
+        return punkte
+    erg = list(punkte)
+    t0, t1 = punkte[0][2], punkte[-1][2]
+    vor = db().execute("SELECT punkte FROM strecken WHERE id != ? AND ende BETWEEN ? AND ? ORDER BY ende DESC LIMIT 1",
+                       (sid, t0 - 900, t0 + 60)).fetchone()
+    if vor:
+        p = (json.loads(vor["punkte"] or "[]") or [None])[-1]
+        if p and abstand(p, punkte[0]) < 3000:
+            erg.insert(0, [p[0], p[1], min(p[2], t0)])
+    nach = db().execute("SELECT punkte FROM strecken WHERE id != ? AND start BETWEEN ? AND ? ORDER BY start LIMIT 1",
+                        (sid, t1 - 60, t1 + 900)).fetchone()
+    if nach:
+        p = (json.loads(nach["punkte"] or "[]") or [None])[0]
+        if p and abstand(p, punkte[-1]) < 3000:
+            erg.append([p[0], p[1], max(p[2], t1)])
+    return erg
+
+
 def oepnv_abgleichen(punkte, art):
     """Bus/Bahn auf die Linie legen. Ohne Treffer: Bus über die Straße (Valhalla-Profil „bus“),
     Bahn als vereinfachte GPS-Linie (Schienen kennt Valhalla nicht)."""
@@ -582,7 +605,7 @@ def arbeiter():
             mit_anfang = anfang_ergaenzen(z, punkte)
             try:
                 if z["art"] in ("bus", "bahn"):
-                    spur, dichte, linie = oepnv_abgleichen(punkte, z["art"])
+                    spur, dichte, linie = oepnv_abgleichen(nachbarn_ergaenzen(z["id"], punkte) if z["art"] == "bahn" else punkte, z["art"])
                     speichere_spur(z["id"], spur, dichte, linie or "")
                     _stand["fertig_seit_start"] += 1
                     continue
