@@ -935,9 +935,27 @@ def google_reparieren():
         print("Google-Reparatur fehlgeschlagen:", e, flush=True)
 
 
+def tag_pruefen(datum):
+    """Diagnose: alle Strecken eines Tages mit Punkten ins Log."""
+    try:
+        von = datetime.strptime(datum, "%Y-%m-%d").timestamp()
+        for z in db().execute("SELECT id, art, quelle, status, start, ende, distanz, punkte, spur FROM strecken "
+                              "WHERE start >= ? AND start < ? ORDER BY start", (von, von + 86400)):
+            p = json.loads(z["punkte"] or "[]")
+            spur = dekodieren(z["spur"], 1e6) if z["spur"] else []
+            print("TAG", z["id"][:8], z["art"], z["quelle"], z["status"],
+                  f"{datetime.fromtimestamp(z['start']):%H:%M}-{datetime.fromtimestamp(z['ende'] or z['start']):%H:%M}",
+                  f"dist={(z['distanz'] or 0)/1000:.1f} roh={laenge(p)/1000 if len(p)>1 else 0:.1f} spur={laenge(spur)/1000 if len(spur)>1 else 0:.1f} n={len(p)}",
+                  " ".join(f"{a:.3f},{b:.3f}@{datetime.fromtimestamp(t):%H:%M}" for a, b, t in p[:: max(1, len(p) // 25)]),
+                  flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("TAG fehler", e, flush=True)
+
+
 if __name__ == "__main__":
     einrichten()
     threading.Thread(target=google_reparieren, daemon=True).start()
+    threading.Thread(target=tag_pruefen, args=("2026-11-08",), daemon=True).start()
     threading.Thread(target=arbeiter, daemon=True).start()
     print(f"Spurwerk-Server auf Port {PORT}, Valhalla {VALHALLA}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
