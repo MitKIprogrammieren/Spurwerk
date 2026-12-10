@@ -43,6 +43,21 @@ final class ZeitFilter: ObservableObject {
 
     var kannVor: Bool { versatz < 0 && spanne != .alles }
 
+    /// Aus dem Kalender: genau diesen Tag zeigen
+    func zeigeTag(_ tag: Date) {
+        spanne = .tag
+        versatz = kalender.dateComponents([.day], from: kalender.startOfDay(for: Date()),
+                                          to: kalender.startOfDay(for: tag)).day ?? 0
+    }
+
+    /// Aus dem Kalender: den ganzen Monat zeigen
+    func zeigeMonat(_ monat: Date) {
+        let jetzt = kalender.dateInterval(of: .month, for: Date())!.start
+        let ziel = kalender.dateInterval(of: .month, for: monat)!.start
+        spanne = .monat
+        versatz = kalender.dateComponents([.month], from: jetzt, to: ziel).month ?? 0
+    }
+
     func zurueck() { if spanne != .alles { versatz -= 1 } }
     func vor() { if kannVor { versatz += 1 } }
 
@@ -103,6 +118,7 @@ final class ZeitFilter: ObservableObject {
 /// Leiste mit Pfeilen und Zeitraum-Auswahl.
 struct ZeitLeiste: View {
     @ObservedObject var zeit = ZeitFilter.shared
+    @State private var kalenderOffen = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -112,6 +128,8 @@ struct ZeitLeiste: View {
             .disabled(zeit.spanne == .alles)
 
             Menu {
+                Button("Kalender", systemImage: "calendar") { kalenderOffen = true }
+                Divider()
                 Picker("Zeitraum", selection: $zeit.spanne) {
                     ForEach(Spanne.allCases) { Text($0.name).tag($0) }
                 }
@@ -140,5 +158,12 @@ struct ZeitLeiste: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
         .background(Color(uiColor: .secondarySystemBackground).opacity(0.94), in: Capsule())
+        .sheet(isPresented: $kalenderOffen) {
+            KalenderView()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(KalenderView.hintergrund)
+                .preferredColorScheme(.dark)
+        }
     }
 }
