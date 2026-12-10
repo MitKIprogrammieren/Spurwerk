@@ -238,6 +238,13 @@ def abgleichen(punkte, art):
                                   "breakage_distance": 10000 if sparsam else 3000,
                                   "interpolation_distance": 10}})
             linie = stuecke_verbinden(linie, art)
+            # Abgleich hat große Teile verschluckt (z. B. Stunden ohne Punkte dazwischen)? → über die Straße routen
+            luft = abstand(teil[0], teil[-1])
+            if luft > 1000 and laenge(linie) < 0.6 * luft:
+                try:
+                    linie = routen(teil, art)
+                except RuntimeError:
+                    pass
         except RuntimeError:
             linie = None
             if sparsam:
@@ -935,6 +942,32 @@ def google_reparieren():
         print("Google-Reparatur fehlgeschlagen:", e, flush=True)
 
 
+def kurze_linien_neu():
+    """Einmalig: Strecken, deren Linie viel kürzer ist als der Weg von Start zu Ziel, neu abgleichen."""
+    marke = os.path.join(os.path.dirname(DB), "reparatur-kurz-1.fertig")
+    if os.path.exists(marke):
+        return
+    try:
+        n = 0
+        for z in db().execute("SELECT id, punkte, spur FROM strecken WHERE status='fertig' AND spur IS NOT NULL").fetchall():
+            p = json.loads(z["punkte"] or "[]")
+            if len(p) < 2:
+                continue
+            luft = abstand(p[0], p[-1])
+            if luft < 1000:
+                continue
+            spur = dekodieren(z["spur"], 1e6)
+            if laenge(spur) < 0.6 * luft:
+                db().execute("UPDATE strecken SET status='wartet' WHERE id=?", (z["id"],))
+                n += 1
+        db().commit()
+        with open(marke, "w") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M} neu abgeglichen: {n}\n")
+        print(f"Kurze Linien: {n} Strecken werden neu abgeglichen", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("Kurze Linien fehlgeschlagen:", e, flush=True)
+
+
 def tag_pruefen(datum):
     """Diagnose: alle Strecken eines Tages mit Punkten ins Log."""
     try:
@@ -955,7 +988,7 @@ def tag_pruefen(datum):
 if __name__ == "__main__":
     einrichten()
     threading.Thread(target=google_reparieren, daemon=True).start()
-    threading.Thread(target=tag_pruefen, args=("2026-11-08",), daemon=True).start()
+    threading.Thread(target=kurze_linien_neu, daemon=True).start()
     threading.Thread(target=arbeiter, daemon=True).start()
     print(f"Spurwerk-Server auf Port {PORT}, Valhalla {VALHALLA}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
