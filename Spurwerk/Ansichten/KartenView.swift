@@ -410,6 +410,8 @@ struct KartenView: View {
     @State private var zoomWunsch = false
     @State private var fokusNr = 0
     @State private var fokus: CLLocationCoordinate2D?
+    /// Unterkante der oberen Leiste (Filter + Datum) – die Kartenknöpfe sitzen darunter
+    @State private var obenKante: CGFloat = 210
 
     private func filtern(zoomen: Bool) {
         let b = zeit.bereich
@@ -427,7 +429,8 @@ struct KartenView: View {
                   zoomNr: zoomNr,
                   zoomRect: cache.ausschnitt,
                   fokusNr: fokusNr,
-                  fokus: fokus)
+                  fokus: fokus,
+                  obenKante: obenKante)
             .ignoresSafeArea(edges: .top)
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 8) {
@@ -435,6 +438,7 @@ struct KartenView: View {
                     ZeitLeiste()
                 }
                 .padding(.horizontal, 16)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { obenKante = $0 }
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -532,6 +536,7 @@ struct SpurKarte: UIViewRepresentable {
     var zoomRect: MKMapRect?
     var fokusNr: Int = 0
     var fokus: CLLocationCoordinate2D?
+    var obenKante: CGFloat = 210
 
     func makeCoordinator() -> Koordinator { Koordinator() }
 
@@ -542,7 +547,8 @@ struct SpurKarte: UIViewRepresentable {
         stil.pointOfInterestFilter = .excludingAll
         karte.preferredConfiguration = stil
         karte.showsUserLocation = true
-        karte.showsCompass = true
+        // Eigener Kompass unter dem Standort-Knopf – der eingebaute läge hinter der oberen Leiste
+        karte.showsCompass = false
         karte.userTrackingMode = .follow
         karte.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier)
         let knopf = MKUserTrackingButton(mapView: karte)
@@ -550,15 +556,26 @@ struct SpurKarte: UIViewRepresentable {
         knopf.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.85)
         knopf.layer.cornerRadius = 10
         karte.addSubview(knopf)
+        let kompass = MKCompassButton(mapView: karte)
+        kompass.compassVisibility = .adaptive
+        kompass.translatesAutoresizingMaskIntoConstraints = false
+        karte.addSubview(kompass)
+        // Unter der oberen Leiste (Filter + Datum), nicht dahinter
+        let oben = knopf.topAnchor.constraint(equalTo: karte.topAnchor, constant: obenKante + 10)
+        context.coordinator.knopfOben = oben
         NSLayoutConstraint.activate([
             knopf.trailingAnchor.constraint(equalTo: karte.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            knopf.topAnchor.constraint(equalTo: karte.safeAreaLayoutGuide.topAnchor, constant: 70),
+            oben,
+            kompass.centerXAnchor.constraint(equalTo: knopf.centerXAnchor),
+            kompass.topAnchor.constraint(equalTo: knopf.bottomAnchor, constant: 10),
         ])
         return karte
     }
 
     func updateUIView(_ karte: MKMapView, context: Context) {
         let k = context.coordinator
+        if let oben = k.knopfOben, abs(oben.constant - (obenKante + 10)) > 0.5 { oben.constant = obenKante + 10 }
+        k.obenKante = obenKante
         k.fein = fein
         k.grob = grob
         k.linienAnwenden(karte)
@@ -581,6 +598,8 @@ struct SpurKarte: UIViewRepresentable {
         private var marken: [String: HaltMarke] = [:]
         private var letzterZoom = 0
         private var letzterFokus = 0
+        var knopfOben: NSLayoutConstraint?
+        var obenKante: CGFloat = 210
 
         func zoomen(_ karte: MKMapView, nr: Int, rect: MKMapRect?) {
             guard nr != letzterZoom else { return }
@@ -591,7 +610,7 @@ struct SpurKarte: UIViewRepresentable {
             var r = rect
             if r.size.width < mindest { r = r.insetBy(dx: -(mindest - r.size.width) / 2, dy: 0) }
             if r.size.height < mindest { r = r.insetBy(dx: 0, dy: -(mindest - r.size.height) / 2) }
-            karte.setVisibleMapRect(r, edgePadding: UIEdgeInsets(top: 160, left: 40, bottom: 300, right: 40), animated: true)
+            karte.setVisibleMapRect(r, edgePadding: UIEdgeInsets(top: obenKante + 20, left: 40, bottom: 300, right: 40), animated: true)
         }
 
         func fokussieren(_ karte: MKMapView, nr: Int, ort: CLLocationCoordinate2D?) {
