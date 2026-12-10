@@ -100,7 +100,13 @@ enum GoogleImport {
                (300...3000).contains(Halt.meter(erster.lat, erster.lon, b.lat, b.lon)) {
                 punkte.insert(Punkt(lat: b.lat, lon: b.lon, zeit: a.start.timeIntervalSince1970 - 1, genauigkeit: 30, tempo: -1), at: 0)
             }
-            let distanz = a.distanz > 0 ? a.distanz : luftlinie(punkte)
+            // Google setzt an den Anfang einer Fahrt oft den Zielort (Sprung von 100 km in einer Minute) – weg damit
+            punkte = ohneSpruenge(punkte, art: a.art)
+            guard punkte.count >= 2 else { continue }
+            // Google gibt manchmal viel zu wenig km an (12 km für 85 Minuten Autobahn) – dann zählt der Weg
+            let weg = luftlinie(punkte)
+            var distanz = a.distanz > 0 ? a.distanz : weg
+            if distanz < 0.6 * weg && weg - distanz > 2000 { distanz = weg }
             let art = FahrtArt.plausibel(a.art, meter: distanz, sekunden: a.ende.timeIntervalSince(a.start))
             guard distanz >= art.mindestStrecke else { continue }
             strecken.append(Strecke(art: art, start: a.start, ende: a.ende, distanz: distanz, punkte: punkte))
@@ -321,6 +327,38 @@ enum GoogleImport {
             i += 1
         }
         return ergebnis
+    }
+
+    /// Entfernt Punkte, die nur mit unmöglichem Tempo erreichbar wären.
+    private static func ohneSpruenge(_ eingabe: [Punkt], art: FahrtArt) -> [Punkt] {
+        let vmax: Double
+        switch art {
+        case .auto: vmax = 55
+        case .bus: vmax = 40
+        case .bahn: vmax = 85
+        case .rad: vmax = 14
+        case .fuss: vmax = 7
+        }
+        func tempo(_ a: Punkt, _ b: Punkt) -> Double {
+            Halt.meter(a.lat, a.lon, b.lat, b.lon) / max(abs(b.zeit - a.zeit), 30)
+        }
+        var p = eingabe
+        var geaendert = true
+        while geaendert && p.count > 2 {
+            geaendert = false
+            if tempo(p[0], p[1]) > vmax && (p.count < 3 || tempo(p[1], p[2]) <= vmax) {
+                p.removeFirst(); geaendert = true; continue
+            }
+            let n = p.count
+            if tempo(p[n - 2], p[n - 1]) > vmax && (n < 3 || tempo(p[n - 3], p[n - 2]) <= vmax) {
+                p.removeLast(); geaendert = true; continue
+            }
+            for i in 1..<(p.count - 1) where tempo(p[i - 1], p[i]) > vmax && tempo(p[i], p[i + 1]) > vmax
+                && tempo(p[i - 1], p[i + 1]) <= vmax {
+                p.remove(at: i); geaendert = true; break
+            }
+        }
+        return p
     }
 
     private static func luftlinie(_ punkte: [Punkt]) -> Double {

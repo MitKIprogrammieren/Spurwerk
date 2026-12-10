@@ -620,6 +620,13 @@ def arbeiter():
                     except RuntimeError:
                         pass
                 speichere_spur(z["id"], spur, dichte)
+                if z["quelle"] in ("google", "korr"):
+                    # Google gibt manchmal viel zu wenig km an – dann zählt die Linie auf der Straße
+                    meter = laenge(spur)
+                    d = db().execute("SELECT distanz FROM strecken WHERE id=?", (z["id"],)).fetchone()[0] or 0
+                    if d < 0.6 * meter and meter - d > 2000:
+                        db().execute("UPDATE strecken SET distanz=?, quelle='korr' WHERE id=?", (meter, z["id"]))
+                        db().commit()
                 _stand["fertig_seit_start"] += 1
                 _stand["fehler"] = None
             except urllib.error.URLError as e:
@@ -870,43 +877,67 @@ class Handler(BaseHTTPRequestHandler):
 
 
 
-def pruefen():
-    """Diagnose beim Start: verdächtige Strecken ins Log schreiben (Spur viel länger als gemessen, große Sprünge)."""
+# ---------------------------------------------------------------- Google-Daten bereinigen
+
+VMAX = {"auto": 55, "bus": 40, "bahn": 85, "rad": 14, "fuss": 7}   # m/s, darüber ist ein Sprung unmöglich
+
+
+def ausreisser_weg(punkte, art):
+    """Entfernt Punkte, die nur mit unmöglichem Tempo erreichbar wären.
+    Google setzt z. B. an den Anfang einer Fahrt oft den Zielort („Magdeburg 11:54, Berlin 11:55“)."""
+    vmax = VMAX.get(art, 55)
+
+    def tempo(a, b):
+        return abstand(a, b) / max(abs(b[2] - a[2]), 30)
+
+    p = list(punkte)
+    geaendert = True
+    while geaendert and len(p) > 2:
+        geaendert = False
+        if tempo(p[0], p[1]) > vmax and (len(p) < 3 or tempo(p[1], p[2]) <= vmax):
+            p.pop(0); geaendert = True; continue
+        if tempo(p[-2], p[-1]) > vmax and (len(p) < 3 or tempo(p[-3], p[-2]) <= vmax):
+            p.pop(); geaendert = True; continue
+        for i in range(1, len(p) - 1):
+            if tempo(p[i - 1], p[i]) > vmax and tempo(p[i], p[i + 1]) > vmax and tempo(p[i - 1], p[i + 1]) <= vmax:
+                p.pop(i); geaendert = True; break
+    return p
+
+
+def google_reparieren():
+    """Einmalig: Google-Strecken mit Sprüngen bereinigen und zu kurze Google-Kilometer berichtigen."""
+    marke = os.path.join(os.path.dirname(DB), "reparatur-google-1.fertig")
+    if os.path.exists(marke):
+        return
     try:
-        tage = (datetime(2026, 11, 9).timestamp(), datetime(2026, 11, 12).timestamp())
-        auff = 0
-        for z in db().execute("SELECT id, art, start, ende, distanz, quelle, status, punkte, spur FROM strecken ORDER BY start"):
-            p = json.loads(z["punkte"] or "[]")
-            spur = dekodieren(z["spur"], 1e6) if z["spur"] else []
-            lr = laenge(p) if len(p) > 1 else 0
-            ls = laenge(spur) if len(spur) > 1 else 0
-            sprung = max((abstand(p[i - 1], p[i]) for i in range(1, len(p))), default=0)
-            ssprung = max((abstand(spur[i - 1], spur[i]) for i in range(1, len(spur))), default=0)
-            dauer = (z["ende"] or 0) - (z["start"] or 0)
-            tempo = (lr / dauer * 3.6) if dauer > 0 else 0
-            verd = (ls > 2 * max(lr, z["distanz"] or 0) + 3000) or sprung > 20000 or ssprung > 20000 or tempo > 250
-            im_tag = tage[0] <= (z["start"] or 0) < tage[1]
-            if verd:
-                auff += 1
-            if im_tag or (verd and auff <= 300):
-                print("PRUEFUNG", "TAG" if im_tag else "VERD", z["id"], z["art"], z["quelle"], z["status"],
-                      datetime.fromtimestamp(z["start"] or 0).strftime("%Y-%m-%d %H:%M"),
-                      f"dauer={dauer/60:.0f}min dist={(z['distanz'] or 0)/1000:.1f} roh={lr/1000:.1f} spur={ls/1000:.1f}",
-                      f"n={len(p)} sprung={sprung/1000:.1f} ssprung={ssprung/1000:.1f} v={tempo:.0f}",
-                      "von", [round(x, 4) for x in (p[0][:2] if p else [])], "bis", [round(x, 4) for x in (p[-1][:2] if p else [])],
-                      flush=True)
-        print("PRUEFUNG verdaechtig gesamt", auff, flush=True)
-        for sid in ("566E1DA4-B935-4545-AFD1-535843D1D81C", "B76FF9CC-9099-4297-A4DF-8A18D13AD985", "D0FC9EDD-3049-4AA6-915D-2BA104D25B2B"):
-            z = db().execute("SELECT punkte FROM strecken WHERE id=?", (sid,)).fetchone()
-            if z:
-                print("PUNKTE", sid[:8], " ".join(f"{a:.4f},{b:.4f}@{datetime.fromtimestamp(t):%H:%M}" for a, b, t in json.loads(z["punkte"])), flush=True)
+        n_punkte = n_km = 0
+        zeilen = db().execute("SELECT id, art, distanz, punkte FROM strecken WHERE quelle IN ('google','korr')").fetchall()
+        for z in zeilen:
+            alt = json.loads(z["punkte"] or "[]")
+            if len(alt) < 2:
+                continue
+            neu = ausreisser_weg(alt, z["art"])
+            meter = laenge(neu)
+            dist = z["distanz"] or 0
+            km_falsch = dist < 0.6 * meter and meter - dist > 2000
+            if len(neu) == len(alt) and not km_falsch:
+                continue
+            n_punkte += len(neu) != len(alt)
+            n_km += km_falsch
+            db().execute("UPDATE strecken SET punkte=?, distanz=?, quelle='korr', status='wartet', ziel_lat=NULL, "
+                         "ziel_lon=NULL, start_lat=NULL, start_lon=NULL WHERE id=?",
+                         (json.dumps(neu), meter if km_falsch else dist, z["id"]))
+        db().commit()
+        with open(marke, "w") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M} Sprünge entfernt: {n_punkte}, km berichtigt: {n_km}\n")
+        print(f"Google-Reparatur: {len(zeilen)} geprüft, Sprünge entfernt bei {n_punkte}, km berichtigt bei {n_km}", flush=True)
     except Exception as e:  # noqa: BLE001
-        print("PRUEFUNG fehler", e, flush=True)
+        print("Google-Reparatur fehlgeschlagen:", e, flush=True)
 
 
 if __name__ == "__main__":
     einrichten()
-    threading.Thread(target=pruefen, daemon=True).start()
+    threading.Thread(target=google_reparieren, daemon=True).start()
     threading.Thread(target=arbeiter, daemon=True).start()
     print(f"Spurwerk-Server auf Port {PORT}, Valhalla {VALHALLA}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
