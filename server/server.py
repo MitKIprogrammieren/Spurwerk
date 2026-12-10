@@ -869,8 +869,40 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": str(e)})
 
 
+
+def pruefen():
+    """Diagnose beim Start: verdächtige Strecken ins Log schreiben (Spur viel länger als gemessen, große Sprünge)."""
+    try:
+        tage = (datetime(2026, 11, 9).timestamp(), datetime(2026, 11, 12).timestamp())
+        auff = 0
+        for z in db().execute("SELECT id, art, start, ende, distanz, quelle, status, punkte, spur FROM strecken ORDER BY start"):
+            p = json.loads(z["punkte"] or "[]")
+            spur = dekodieren(z["spur"], 1e6) if z["spur"] else []
+            lr = laenge(p) if len(p) > 1 else 0
+            ls = laenge(spur) if len(spur) > 1 else 0
+            sprung = max((abstand(p[i - 1], p[i]) for i in range(1, len(p))), default=0)
+            ssprung = max((abstand(spur[i - 1], spur[i]) for i in range(1, len(spur))), default=0)
+            dauer = (z["ende"] or 0) - (z["start"] or 0)
+            tempo = (lr / dauer * 3.6) if dauer > 0 else 0
+            verd = (ls > 2 * max(lr, z["distanz"] or 0) + 3000) or sprung > 20000 or ssprung > 20000 or tempo > 250
+            im_tag = tage[0] <= (z["start"] or 0) < tage[1]
+            if verd:
+                auff += 1
+            if im_tag or (verd and auff <= 300):
+                print("PRUEFUNG", "TAG" if im_tag else "VERD", z["id"], z["art"], z["quelle"], z["status"],
+                      datetime.fromtimestamp(z["start"] or 0).strftime("%Y-%m-%d %H:%M"),
+                      f"dauer={dauer/60:.0f}min dist={(z['distanz'] or 0)/1000:.1f} roh={lr/1000:.1f} spur={ls/1000:.1f}",
+                      f"n={len(p)} sprung={sprung/1000:.1f} ssprung={ssprung/1000:.1f} v={tempo:.0f}",
+                      "von", [round(x, 4) for x in (p[0][:2] if p else [])], "bis", [round(x, 4) for x in (p[-1][:2] if p else [])],
+                      flush=True)
+        print("PRUEFUNG verdaechtig gesamt", auff, flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("PRUEFUNG fehler", e, flush=True)
+
+
 if __name__ == "__main__":
     einrichten()
+    threading.Thread(target=pruefen, daemon=True).start()
     threading.Thread(target=arbeiter, daemon=True).start()
     print(f"Spurwerk-Server auf Port {PORT}, Valhalla {VALHALLA}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
