@@ -896,6 +896,10 @@ def pruefen():
                       "von", [round(x, 4) for x in (p[0][:2] if p else [])], "bis", [round(x, 4) for x in (p[-1][:2] if p else [])],
                       flush=True)
         print("PRUEFUNG verdaechtig gesamt", auff, flush=True)
+        for sid in ("566E1DA4-B935-4545-AFD1-535843D1D81C", "B76FF9CC-9099-4297-A4DF-8A18D13AD985", "D0FC9EDD-3049-4AA6-915D-2BA104D25B2B"):
+            z = db().execute("SELECT punkte FROM strecken WHERE id=?", (sid,)).fetchone()
+            if z:
+                print("PUNKTE", sid[:8], " ".join(f"{a:.4f},{b:.4f}@{datetime.fromtimestamp(t):%H:%M}" for a, b, t in json.loads(z["punkte"])), flush=True)
     except Exception as e:  # noqa: BLE001
         print("PRUEFUNG fehler", e, flush=True)
 
