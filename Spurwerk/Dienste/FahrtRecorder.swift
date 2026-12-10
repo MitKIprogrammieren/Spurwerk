@@ -2,6 +2,7 @@ import Foundation
 import CoreLocation
 import CoreMotion
 import SwiftData
+import UIKit
 
 /// Zeichnet Strecken per GPS auf – Auto, zu Fuß oder Fahrrad.
 /// Von Hand oder automatisch, sobald das iPhone erkennt, dass du fährst bzw. läufst.
@@ -13,6 +14,9 @@ final class FahrtRecorder: NSObject, ObservableObject {
     @Published private(set) var art: FahrtArt = .auto
     @Published private(set) var livePunkte: [CLLocationCoordinate2D] = []
     @Published private(set) var liveDistanz: Double = 0
+    /// Echte Distanz der laufenden Aufnahme. Angezeigt (liveDistanz/livePunkte) wird nur im Vordergrund –
+    /// jede Änderung im Hintergrund ließe sonst Karte und Oberfläche neu rechnen und kostet Akku.
+    private var distanz: Double = 0
     @Published private(set) var startZeit: Date?
     @Published private(set) var berechtigung: CLAuthorizationStatus = .notDetermined
 
@@ -32,6 +36,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
     private var bewegungLaeuft = false
     /// Nach einem verworfenen Mini-Fußweg eine Weile keine neue Fußaufnahme starten.
     private var fussPauseBis = Date.distantPast
+    private var miniFusswege = 0
     /// Nach dem Verlassen des Parkplatz-Zauns: kurz GPS mitschreiben, bis klar ist, ob wir fahren.
     private var probeBis: Date?
     private var probePunkte: [Punkt] = []
@@ -109,11 +114,12 @@ final class FahrtRecorder: NSObject, ObservableObject {
         aktuelleFahrt = fahrt
         punkte = vorlauf
         livePunkte = vorlauf.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
-        liveDistanz = 0
+        distanz = 0
         for i in vorlauf.indices.dropFirst() {
-            liveDistanz += CLLocation(latitude: vorlauf[i - 1].lat, longitude: vorlauf[i - 1].lon)
+            distanz += CLLocation(latitude: vorlauf[i - 1].lat, longitude: vorlauf[i - 1].lon)
                 .distance(from: CLLocation(latitude: vorlauf[i].lat, longitude: vorlauf[i].lon))
         }
+        liveDistanz = distanz
         letzterOrt = vorlauf.last.map { CLLocation(latitude: $0.lat, longitude: $0.lon) }
         startZeit = fahrt.start
         letzteBewegung = Date()
@@ -122,20 +128,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
         schnellePunkte = 0
         nimmtAuf = true
 
-        switch art {
-        case .auto, .bus, .bahn:
-            manager.activityType = .automotiveNavigation
-            manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-            manager.distanceFilter = 5
-        case .fuss:
-            manager.activityType = .fitness
-            manager.desiredAccuracy = kCLLocationAccuracyBest
-            manager.distanceFilter = 3
-        case .rad:
-            manager.activityType = .fitness
-            manager.desiredAccuracy = kCLLocationAccuracyBest
-            manager.distanceFilter = 4
-        }
+        ortungEinstellen(art)
         manager.allowsBackgroundLocationUpdates = true
         manager.showsBackgroundLocationIndicator = true
         hintergrundSitzung?.invalidate()
@@ -164,11 +157,12 @@ final class FahrtRecorder: NSObject, ObservableObject {
         aktuelleFahrt = nil
         let context = container.mainContext
 
-        if liveDistanz < fahrt.art.mindestStrecke {
+        if distanz < fahrt.art.mindestStrecke {
             context.delete(fahrt)
         } else {
+            if fahrt.art == .fuss { miniFusswege = 0 }
             fahrt.punkte = punkte
-            fahrt.distanzMeter = liveDistanz
+            fahrt.distanzMeter = distanz
             // Ende = letzter echter Punkt (nicht „jetzt“ – die App kann eingeschlafen gewesen sein)
             fahrt.ende = punkte.last.map { Date(timeIntervalSince1970: $0.zeit) } ?? Date()
             fahrt.status = .wartet
@@ -183,6 +177,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
         }
         try? context.save()
         livePunkte = []
+        liveDistanz = 0
         punkte = []
 
         Task { await Abgleich.shared.ausstehendeAbgleichen(container: container) }
@@ -193,16 +188,15 @@ final class FahrtRecorder: NSObject, ObservableObject {
         aktuelleFahrt = fahrt
         punkte = fahrt.punkte
         livePunkte = punkte.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
-        liveDistanz = fahrt.distanzMeter
+        distanz = fahrt.distanzMeter
+        liveDistanz = distanz
         letzterOrt = punkte.last.map { CLLocation(latitude: $0.lat, longitude: $0.lon) }
         startZeit = fahrt.start
         letzteBewegung = Date()
         gehenSeit = nil
         automatischGestartet = true
         nimmtAuf = true
-        manager.activityType = art == .auto ? .automotiveNavigation : .fitness
-        manager.desiredAccuracy = art == .auto ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
-        manager.distanceFilter = art == .auto ? 5 : 3
+        ortungEinstellen(art)
         manager.allowsBackgroundLocationUpdates = true
         manager.showsBackgroundLocationIndicator = true
         hintergrundSitzung?.invalidate()
@@ -214,10 +208,44 @@ final class FahrtRecorder: NSObject, ObservableObject {
         }
     }
 
+    private var imVordergrund: Bool { UIApplication.shared.applicationState == .active }
+
+    /// Anzeige auf den Stand der Aufnahme bringen (nur im Vordergrund).
+    private func anzeigeAktualisieren() {
+        guard imVordergrund else { return }
+        if livePunkte.count != punkte.count {
+            livePunkte = punkte.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+        }
+        if abs(liveDistanz - distanz) > 1 { liveDistanz = distanz }
+    }
+
+    /// Wie genau und wie oft geortet wird. Für die Straßenzuordnung reicht ein Punkt alle 20–30 m –
+    /// „Navigation“-Genauigkeit und Punkte alle 5 m kosten deutlich mehr Akku, ohne die Linie zu verbessern.
+    private func ortungEinstellen(_ art: FahrtArt) {
+        switch art {
+        case .auto:
+            manager.activityType = .automotiveNavigation
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = 20
+        case .bus, .bahn:
+            manager.activityType = .otherNavigation
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = 30
+        case .fuss:
+            manager.activityType = .fitness
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = 8
+        case .rad:
+            manager.activityType = .fitness
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = 10
+        }
+    }
+
     private func zwischenspeichern() {
         guard let fahrt = aktuelleFahrt else { return }
         fahrt.punkte = punkte
-        fahrt.distanzMeter = liveDistanz
+        fahrt.distanzMeter = distanz
         try? container?.mainContext.save()
         letztesSpeichern = Date()
     }
@@ -225,6 +253,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
     /// App kommt nach vorne: eine automatisch gestartete Aufnahme, die seit über 10 Minuten keinen Punkt
     /// mehr bekommen hat, hing (App eingeschlafen) → am letzten Punkt abschließen.
     func aufwachen() {
+        anzeigeAktualisieren()
         guard nimmtAuf, automatischGestartet else { return }
         if let alt = punkte.last, Date().timeIntervalSince1970 - alt.zeit > 600 {
             beenden()
@@ -235,7 +264,8 @@ final class FahrtRecorder: NSObject, ObservableObject {
 
     private func stillstandPruefen() {
         guard nimmtAuf else { return }
-        if Date().timeIntervalSince(letztesSpeichern) > 30 { zwischenspeichern() }
+        if Date().timeIntervalSince(letztesSpeichern) > 120 { zwischenspeichern() }
+        anzeigeAktualisieren()
         guard automatischGestartet, let start = startZeit else { return }
         let jetzt = Date()
 
@@ -252,9 +282,11 @@ final class FahrtRecorder: NSObject, ObservableObject {
         case .fuss, .rad, .bus, .bahn:
             if jetzt.timeIntervalSince(letzteBewegung) > 300 {
                 beenden()
-            } else if jetzt.timeIntervalSince(start) > 180 && liveDistanz < 100 {
+            } else if jetzt.timeIntervalSince(start) > 180 && distanz < 100 {
                 // nur in der Wohnung herumgelaufen → GPS wieder aus, spart Akku
-                fussPauseBis = jetzt.addingTimeInterval(600)
+                // Mehrere Mini-Fußwege hintereinander (z. B. auf der Baustelle): Pause wächst bis 1 Stunde
+                miniFusswege += 1
+                fussPauseBis = jetzt.addingTimeInterval(min(Double(miniFusswege) * 900, 3600))
                 beenden()
             }
         }
@@ -345,8 +377,8 @@ final class FahrtRecorder: NSObject, ObservableObject {
         probeBis = Date().addingTimeInterval(150)
         probePunkte = []
         manager.activityType = .automotiveNavigation
-        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = 5
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 10
         manager.allowsBackgroundLocationUpdates = true
         hintergrundSitzung?.invalidate()
         hintergrundSitzung = CLBackgroundActivitySession()
@@ -437,7 +469,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
             if let vorher = letzterOrt {
                 let abstand = ort.distance(from: vorher)
                 if abstand < 3 { continue }
-                liveDistanz += abstand
+                distanz += abstand
             }
             letzterOrt = ort
             if ort.speed > bewegtAb { letzteBewegung = Date() }
@@ -446,7 +478,6 @@ final class FahrtRecorder: NSObject, ObservableObject {
                                 zeit: ort.timestamp.timeIntervalSince1970,
                                 genauigkeit: ort.horizontalAccuracy,
                                 tempo: ort.speed))
-            livePunkte.append(ort.coordinate)
             // Zu Fuß losgegangen und dann ins Auto gestiegen: Das iPhone meldet „im Auto“ nicht immer.
             // Mehrere Punkte über 25 km/h → Fußweg hier beenden, ab da Autofahrt.
             if art == .fuss && automatischGestartet {
@@ -457,7 +488,8 @@ final class FahrtRecorder: NSObject, ObservableObject {
                 }
             }
         }
-        if Date().timeIntervalSince(letztesSpeichern) > 30 { zwischenspeichern() }
+        if Date().timeIntervalSince(letztesSpeichern) > 120 { zwischenspeichern() }
+        anzeigeAktualisieren()
     }
 
     /// Teilt die laufende Fußweg-Aufnahme: alles bis zum letzten langsamen Punkt bleibt Fußweg,
@@ -469,9 +501,9 @@ final class FahrtRecorder: NSObject, ObservableObject {
         while teil > 0, punkte[teil - 1].tempo > 3 { teil -= 1 }
         let autoAnfang = Array(punkte[max(0, teil - 1)...])
         punkte = Array(punkte[..<teil])
-        liveDistanz = 0
+        distanz = 0
         for i in punkte.indices.dropFirst() {
-            liveDistanz += CLLocation(latitude: punkte[i - 1].lat, longitude: punkte[i - 1].lon)
+            distanz += CLLocation(latitude: punkte[i - 1].lat, longitude: punkte[i - 1].lon)
                 .distance(from: CLLocation(latitude: punkte[i].lat, longitude: punkte[i].lon))
         }
         beenden()
