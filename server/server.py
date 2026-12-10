@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -627,12 +628,13 @@ def arbeiter():
                     except RuntimeError:
                         pass
                 speichere_spur(z["id"], spur, dichte)
-                if z["quelle"] in ("google", "korr"):
+                if z["quelle"] in ("google", "korr", "luecke"):
                     # Google gibt manchmal viel zu wenig km an – dann zählt die Linie auf der Straße
                     meter = laenge(spur)
                     d = db().execute("SELECT distanz FROM strecken WHERE id=?", (z["id"],)).fetchone()[0] or 0
                     if d < 0.6 * meter and meter - d > 2000:
-                        db().execute("UPDATE strecken SET distanz=?, quelle='korr' WHERE id=?", (meter, z["id"]))
+                        db().execute("UPDATE strecken SET distanz=?, quelle=CASE WHEN quelle='luecke' THEN 'luecke' ELSE 'korr' END "
+                                     "WHERE id=?", (meter, z["id"]))
                         db().commit()
                 _stand["fertig_seit_start"] += 1
                 _stand["fehler"] = None
@@ -968,6 +970,46 @@ def kurze_linien_neu():
         print("Kurze Linien fehlgeschlagen:", e, flush=True)
 
 
+def luecken_fuellen():
+    """Lücken zwischen zwei Autofahrten (Google hatte keine Punkte) als geschätzte Strecke anlegen.
+    Bedingung: Ende der einen und Start der nächsten Fahrt liegen weit auseinander, und die Zeit passt zum Fahren."""
+    try:
+        zeilen = db().execute("SELECT id, art, start, ende, punkte FROM strecken WHERE quelle != 'luecke' ORDER BY start").fetchall()
+        neu = 0
+        for a, b in zip(zeilen, zeilen[1:]):
+            if a["art"] != "auto" or b["art"] != "auto":
+                continue
+            pa, pb = json.loads(a["punkte"] or "[]"), json.loads(b["punkte"] or "[]")
+            if not pa or not pb:
+                continue
+            von, bis = pa[-1], pb[0]
+            luft = abstand(von, bis)
+            zeit = (b["start"] or 0) - (a["ende"] or a["start"] or 0)
+            if not (20000 < luft < 600000) or zeit <= 0:
+                continue
+            tempo = luft / zeit                       # Luftlinie geteilt durch Zeit, m/s
+            if not (5 <= tempo <= 40):                # langsamer: wohl woanders gewesen; schneller: Flug o. Ä.
+                continue
+            sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"spurwerk-luecke:{a['id']}:{b['id']}")).upper()
+            t0, t1 = a["ende"] or a["start"], b["start"]
+            punkte = [[von[0], von[1], t0], [bis[0], bis[1], t1]]
+            c = db().execute("INSERT OR IGNORE INTO strecken(id, art, start, ende, distanz, quelle, status, punkte, dichte, geaendert) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                             (sid, "auto", t0, t1, luft, "luecke", "wartet", json.dumps(punkte), luft, time.time()))
+            neu += c.rowcount
+        db().commit()
+        if neu:
+            print(f"Lücken gefüllt: {neu} geschätzte Strecken angelegt", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("Lücken füllen fehlgeschlagen:", e, flush=True)
+
+
+def luecken_dauerhaft():
+    while True:
+        luecken_fuellen()
+        time.sleep(6 * 3600)
+
+
 def tag_pruefen(datum):
     """Diagnose: alle Strecken eines Tages mit Punkten ins Log."""
     try:
@@ -989,6 +1031,7 @@ if __name__ == "__main__":
     einrichten()
     threading.Thread(target=google_reparieren, daemon=True).start()
     threading.Thread(target=kurze_linien_neu, daemon=True).start()
+    threading.Thread(target=luecken_dauerhaft, daemon=True).start()
     threading.Thread(target=arbeiter, daemon=True).start()
     print(f"Spurwerk-Server auf Port {PORT}, Valhalla {VALHALLA}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

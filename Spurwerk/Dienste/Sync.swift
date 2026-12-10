@@ -142,17 +142,18 @@ actor SyncArbeiter {
                 var suche = FetchDescriptor<Fahrt>(predicate: #Predicate { $0.id == uuid })
                 suche.fetchLimit = 1
                 var gefunden = try modelContext.fetch(suche).first
-                // Auf dem NUC von Hand nachgetragene Strecke: hier neu anlegen
-                if gefunden == nil, (e["quelle"] as? String) == "hand",
+                // Auf dem NUC nachgetragene Strecke (von Hand oder geschätzte Lücke): hier neu anlegen
+                if gefunden == nil, ["hand", "luecke"].contains(e["quelle"] as? String ?? ""),
                    let liste = e["punkte"] as? [[Double]], let start = e["start"] as? Double {
                     let neu = Fahrt(start: Date(timeIntervalSince1970: start),
                                     art: FahrtArt(rawValue: e["art"] as? String ?? "") ?? .fuss)
                     neu.id = uuid
-                    neu.quelle = "hand"
+                    neu.quelle = e["quelle"] as? String ?? "hand"
                     neu.punkte = liste.filter { $0.count >= 3 }
                         .map { Punkt(lat: $0[0], lon: $0[1], zeit: $0[2], genauigkeit: 10, tempo: -1) }
                     neu.ende = (e["ende"] as? Double).map { Date(timeIntervalSince1970: $0) }
                     neu.distanzMeter = e["distanz"] as? Double ?? 0
+                    neu.dichte = mittlererAbstand(neu.punkte)   // Lücke: zwei Punkte weit auseinander → „geschätzt“
                     neu.status = .wartet
                     neu.mussHoch = false
                     modelContext.insert(neu)
@@ -163,7 +164,7 @@ actor SyncArbeiter {
                 let fertig = (e["status"] as? String) == "fertig"
                 // Auch schon fertige Strecken übernehmen: der NUC kann sie verbessert neu berechnet haben
                 // Auf dem NUC korrigierte oder nachgetragene Punkte (z. B. Uhrzeit berichtigt) mit übernehmen
-                if ["korr", "hand"].contains(e["quelle"] as? String ?? ""), let liste = e["punkte"] as? [[Double]],
+                if ["korr", "hand", "luecke"].contains(e["quelle"] as? String ?? ""), let liste = e["punkte"] as? [[Double]],
                    let start = e["start"] as? Double {
                     f.punkte = liste.filter { $0.count >= 3 }
                         .map { Punkt(lat: $0[0], lon: $0[1], zeit: $0[2], genauigkeit: 10, tempo: -1) }
