@@ -241,7 +241,9 @@ def abgleichen(punkte, art):
             linie = stuecke_verbinden(linie, art)
             # Abgleich hat große Teile verschluckt (z. B. Stunden ohne Punkte dazwischen)? → über die Straße routen
             luft = abstand(teil[0], teil[-1])
-            if luft > 1000 and laenge(linie) < 0.6 * luft:
+            # Bei lückenhaften Punkten (Google) auch prüfen, ob die Linie den Punkten wirklich folgt
+            roh = laenge(teil) if sparsam else 0
+            if (luft > 1000 and laenge(linie) < 0.6 * luft) or (roh > 3000 and laenge(linie) < 0.85 * roh):
                 try:
                     linie = routen(teil, art)
                 except RuntimeError:
@@ -946,20 +948,23 @@ def google_reparieren():
 
 def kurze_linien_neu():
     """Einmalig: Strecken, deren Linie viel kürzer ist als der Weg von Start zu Ziel, neu abgleichen."""
-    marke = os.path.join(os.path.dirname(DB), "reparatur-kurz-1.fertig")
+    marke = os.path.join(os.path.dirname(DB), "reparatur-kurz-2.fertig")
     if os.path.exists(marke):
         return
     try:
         n = 0
-        for z in db().execute("SELECT id, punkte, spur FROM strecken WHERE status='fertig' AND spur IS NOT NULL").fetchall():
+        for z in db().execute("SELECT id, punkte, spur FROM strecken WHERE status='fertig' AND spur IS NOT NULL "
+                              "AND art NOT IN ('bus','bahn')").fetchall():
             p = json.loads(z["punkte"] or "[]")
             if len(p) < 2:
                 continue
             luft = abstand(p[0], p[-1])
-            if luft < 1000:
+            roh = laenge(p)
+            if luft < 1000 and roh < 3000:
                 continue
             spur = dekodieren(z["spur"], 1e6)
-            if laenge(spur) < 0.6 * luft:
+            lang = laenge(spur)
+            if (luft >= 1000 and lang < 0.6 * luft) or (roh >= 3000 and mittlerer_abstand(p) > 150 and lang < 0.85 * roh):
                 db().execute("UPDATE strecken SET status='wartet' WHERE id=?", (z["id"],))
                 n += 1
         db().commit()
@@ -1034,7 +1039,6 @@ if __name__ == "__main__":
     threading.Thread(target=google_reparieren, daemon=True).start()
     threading.Thread(target=kurze_linien_neu, daemon=True).start()
     threading.Thread(target=luecken_dauerhaft, daemon=True).start()
-    threading.Thread(target=tag_pruefen, args=("2026-11-09",), daemon=True).start()
     threading.Thread(target=arbeiter, daemon=True).start()
     print(f"Spurwerk-Server auf Port {PORT}, Valhalla {VALHALLA}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
