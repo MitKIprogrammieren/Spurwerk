@@ -52,6 +52,7 @@ def einrichten():
             id TEXT PRIMARY KEY, art TEXT, start REAL, ende REAL, distanz REAL, quelle TEXT,
             status TEXT, fehler TEXT, punkte TEXT, spur TEXT, fein TEXT, grob TEXT,
             dichte REAL, geaendert REAL);
+        CREATE TABLE IF NOT EXISTS luecke_geloescht(id TEXT PRIMARY KEY);
         CREATE INDEX IF NOT EXISTS i_start ON strecken(start);
         CREATE INDEX IF NOT EXISTS i_status ON strecken(status);
         CREATE INDEX IF NOT EXISTS i_geaendert ON strecken(geaendert);
@@ -841,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
                 def eintrag(z):
                     e = {"id": z["id"], "status": z["status"], "fehler": z["fehler"], "spur": z["spur"], "geaendert": z["geaendert"],
                          "linie": z["linie"] or "", "art": z["art"]}
-                    if z["quelle"] in ("hand", "korr"):   # nachgetragen bzw. auf dem NUC geteilt – Punkte mitschicken
+                    if z["quelle"] in ("hand", "korr", "luecke"):   # geschätzte Lücke, nachgetragen bzw. auf dem NUC geteilt – Punkte mitschicken
                         e.update(art=z["art"], start=z["start"], ende=z["ende"], distanz=z["distanz"], quelle=z["quelle"],
                                  punkte=json.loads(z["punkte"] or "[]"))
                     return e
@@ -863,7 +864,9 @@ class Handler(BaseHTTPRequestHandler):
                 liste = daten.get("strecken", daten.get("ids", []))
                 print(f"{datetime.now():%H:%M:%S} POST {url.path} von {self.client_address[0]}: {len(liste)} Einträge", flush=True)
             if url.path == "/api/hochladen":
-                return self._send(200, {"ok": True, "anzahl": hochladen(daten.get("strecken", []))})
+                n = hochladen(daten.get("strecken", []))
+                fusswege_verbinden(3)   # gleich mitnehmen, damit die App die Lücke sofort abholt
+                return self._send(200, {"ok": True, "anzahl": n})
             if url.path == "/api/linien_fein":
                 ids = [str(x) for x in daten.get("ids", [])][:600]
                 linien = []
@@ -879,6 +882,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, korrigieren(daten))
             if url.path == "/api/loeschen":
                 ids = [str(x) for x in daten.get("ids", [])]
+                # Gelöschte geschätzte Lücken merken, sonst legt der NUC sie wieder an
+                db().executemany("INSERT OR IGNORE INTO luecke_geloescht SELECT id FROM strecken WHERE id=? AND quelle='luecke'",
+                                 [(i,) for i in ids])
                 db().executemany("DELETE FROM strecken WHERE id=?", [(i,) for i in ids])
                 db().commit()
                 return self._send(200, {"ok": True})
@@ -1009,8 +1015,58 @@ def luecken_fuellen():
         print("Lücken füllen fehlgeschlagen:", e, flush=True)
 
 
+_fuss_sperre = threading.Lock()
+
+
+def fusswege_verbinden(tage):
+    """Kurze Lücken zwischen zwei aufgenommenen Fußwegen (Pause, Aufnahme zu spät neu gestartet) über die Wege
+    schließen und als geschätzt speichern. Nur wenn der Weg kein Umweg ist und zeitlich zu schaffen war."""
+    neu = 0
+    try:
+        with _fuss_sperre:
+            zeilen = db().execute("SELECT id, art, quelle, start, ende, punkte FROM strecken WHERE quelle != 'luecke' AND start > ? "
+                                  "ORDER BY start", (time.time() - tage * 86400,)).fetchall()
+            for a, b in zip(zeilen, zeilen[1:]):
+                if any(z["art"] != "fuss" or z["quelle"] != "app" for z in (a, b)):
+                    continue
+                pa, pb = json.loads(a["punkte"] or "[]"), json.loads(b["punkte"] or "[]")
+                if not pa or not pb:
+                    continue
+                von, bis = pa[-1], pb[0]
+                luft = abstand(von, bis)
+                t0, t1 = a["ende"] or a["start"], b["start"]
+                if not (40 <= luft <= 1000) or not (0 < t1 - t0 <= 7200):
+                    continue
+                sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"spurwerk-luecke:{a['id']}:{b['id']}")).upper()
+                if db().execute("SELECT 1 FROM strecken WHERE id=? UNION SELECT 1 FROM luecke_geloescht WHERE id=?", (sid, sid)).fetchone():
+                    continue
+                try:
+                    weg = routen([von, bis], "fuss")
+                except (RuntimeError, OSError) as e:
+                    print("Fußweg-Lücke: kein Weg gefunden:", e, flush=True)
+                    continue
+                meter = laenge(weg)
+                if len(weg) < 2 or meter > 2 * luft + 100 or meter / (t1 - t0) > 2.5:
+                    print(f"Fußweg-Lücke ausgelassen: Luftlinie {luft:.0f} m, Weg {meter:.0f} m, {(t1 - t0) / 60:.0f} min", flush=True)
+                    continue
+                start = max(t0, t1 - meter / 1.2)   # Pause davor nicht als Gehzeit zählen
+                punkte = [[von[0], von[1], start], [bis[0], bis[1], t1]]
+                db().execute("INSERT OR IGNORE INTO strecken(id, art, start, ende, distanz, quelle, status, punkte, dichte, geaendert) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                             (sid, "fuss", start, t1, meter, "luecke", "laeuft", json.dumps(punkte), max(luft, 151), time.time()))
+                speichere_spur(sid, weg)
+                neu += 1
+                print(f"Fußweg-Lücke gefüllt: {meter:.0f} m, {datetime.fromtimestamp(t0):%d.%m. %H:%M}–{datetime.fromtimestamp(t1):%H:%M}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("Fußwege verbinden fehlgeschlagen:", e, flush=True)
+    return neu
+
+
 def luecken_dauerhaft():
+    fusswege_verbinden(60)
+    tag_pruefen(f"{datetime.now():%Y-%m-%d}")
     while True:
+        fusswege_verbinden(60)
         luecken_fuellen()
         time.sleep(6 * 3600)
 

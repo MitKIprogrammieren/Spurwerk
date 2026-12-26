@@ -153,7 +153,8 @@ actor SyncArbeiter {
                         .map { Punkt(lat: $0[0], lon: $0[1], zeit: $0[2], genauigkeit: 10, tempo: -1) }
                     neu.ende = (e["ende"] as? Double).map { Date(timeIntervalSince1970: $0) }
                     neu.distanzMeter = e["distanz"] as? Double ?? 0
-                    neu.dichte = mittlererAbstand(neu.punkte)   // Lücke: zwei Punkte weit auseinander → „geschätzt“
+                    neu.dichte = mittlererAbstand(neu.punkte)
+                    if neu.quelle == "luecke" { neu.dichte = max(neu.dichte, 151) }   // immer als „geschätzt“ zeigen
                     neu.status = .wartet
                     neu.mussHoch = false
                     modelContext.insert(neu)

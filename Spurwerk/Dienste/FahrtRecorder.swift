@@ -48,6 +48,12 @@ final class FahrtRecorder: NSObject, ObservableObject {
     /// Wann die letzte Aufnahme endete – Bewegungsdaten davor zählen nicht für einen neuen Start
     private var letztesEnde = Date.distantPast
 
+    /// So lange darf man stehen, bevor die Aufnahme endet. Zu Fuß gehören Pausen (Spielplatz, See) dazu.
+    private static func pauseErlaubt(_ art: FahrtArt) -> TimeInterval { art == .fuss ? 900 : 300 }
+    /// So lange ohne neuen Punkt, bis die Aufnahme als hängen geblieben gilt. Muss über der Pause liegen:
+    /// Im Stehen kommen keine Punkte.
+    private static func haengtNach(_ art: FahrtArt) -> TimeInterval { art == .fuss ? 1020 : 600 }
+
     // MARK: - Einstellungen
 
     /// Autofahrten automatisch aufzeichnen (Schlüssel „automatik“ aus der ersten Version).
@@ -255,7 +261,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
     func aufwachen() {
         anzeigeAktualisieren()
         guard nimmtAuf, automatischGestartet else { return }
-        if let alt = punkte.last, Date().timeIntervalSince1970 - alt.zeit > 600 {
+        if let alt = punkte.last, Date().timeIntervalSince1970 - alt.zeit > Self.haengtNach(art) {
             beenden()
         } else {
             stillstandPruefen()
@@ -280,7 +286,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
                 if automatikFuss { starten(.fuss, automatisch: true) }
             }
         case .fuss, .rad, .bus, .bahn:
-            if jetzt.timeIntervalSince(letzteBewegung) > 300 {
+            if jetzt.timeIntervalSince(letzteBewegung) > Self.pauseErlaubt(art) {
                 beenden()
             } else if jetzt.timeIntervalSince(start) > 180 && distanz < 100 {
                 // nur in der Wohnung herumgelaufen → GPS wieder aus, spart Akku
@@ -293,14 +299,14 @@ final class FahrtRecorder: NSObject, ObservableObject {
     }
 
     /// Falls die App während einer Aufnahme beendet wurde (z. B. von iOS wegen Speicher):
-    /// Liegt der letzte Punkt keine 5 Minuten zurück, geht dieselbe Fahrt einfach weiter.
+    /// Liegt der letzte Punkt keine 5 Minuten (zu Fuß 15) zurück, geht dieselbe Fahrt einfach weiter.
     /// Ältere Aufnahmen werden abgeschlossen und behalten.
     private func abgebrocheneFahrtenRetten() {
         guard let context = container?.mainContext else { return }
         let beschreibung = FetchDescriptor<Fahrt>(predicate: #Predicate { $0.statusText == "aufnahme" })
         var offen = ((try? context.fetch(beschreibung)) ?? []).sorted { $0.start > $1.start }
         if !nimmtAuf, let neueste = offen.first, let letzter = neueste.punkte.last,
-           Date().timeIntervalSince1970 - letzter.zeit < 300,
+           Date().timeIntervalSince1970 - letzter.zeit < Self.pauseErlaubt(neueste.art),
            manager.authorizationStatus == .authorizedAlways {
             offen.removeFirst()
             fortsetzen(neueste)
@@ -457,7 +463,7 @@ final class FahrtRecorder: NSObject, ObservableObject {
         }
         // Hing die Aufnahme? (App war eingeschlafen, z. B. über Nacht.) Großer Zeitsprung zum letzten Punkt →
         // alte Aufnahme am letzten Punkt abschließen und die neuen Orte frisch bewerten.
-        if let alt = punkte.last, let neu = orte.last, neu.timestamp.timeIntervalSince1970 - alt.zeit > 600 {
+        if let alt = punkte.last, let neu = orte.last, neu.timestamp.timeIntervalSince1970 - alt.zeit > Self.haengtNach(art) {
             beenden()
             orteEmpfangen(orte)
             return
