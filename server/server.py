@@ -1019,7 +1019,7 @@ _fuss_sperre = threading.Lock()
 
 
 def fusswege_verbinden(tage):
-    """Kurze Lücken zwischen zwei aufgenommenen Fußwegen (Pause, Aufnahme zu spät neu gestartet) über die Wege
+    """Kurze Lücken vor einem aufgenommenen Fußweg (Pause, Anfang verpasst) über die Wege
     schließen und als geschätzt speichern. Nur wenn der Weg kein Umweg ist und zeitlich zu schaffen war."""
     neu = 0
     try:
@@ -1027,7 +1027,7 @@ def fusswege_verbinden(tage):
             zeilen = db().execute("SELECT id, art, quelle, start, ende, punkte FROM strecken WHERE quelle != 'luecke' AND start > ? "
                                   "ORDER BY start", (time.time() - tage * 86400,)).fetchall()
             for a, b in zip(zeilen, zeilen[1:]):
-                if any(z["art"] != "fuss" or z["quelle"] != "app" for z in (a, b)):
+                if b["art"] != "fuss" or a["quelle"] != "app" or b["quelle"] != "app":
                     continue
                 pa, pb = json.loads(a["punkte"] or "[]"), json.loads(b["punkte"] or "[]")
                 if not pa or not pb:
@@ -1035,7 +1035,10 @@ def fusswege_verbinden(tage):
                 von, bis = pa[-1], pb[0]
                 luft = abstand(von, bis)
                 t0, t1 = a["ende"] or a["start"], b["start"]
-                if not (40 <= luft <= 1000) or not (0 < t1 - t0 <= 7200):
+                # Pause während eines Spaziergangs – oder Anfang verpasst: Die Automatik startet erst unterwegs,
+                # losgegangen bist du dort, wo die Strecke davor endete (zu Hause, am Auto).
+                pause = a["art"] == "fuss" and t1 - t0 <= 7200
+                if not (40 <= luft <= (1000 if pause else 400)) or not (0 < t1 - t0 <= 3 * 86400):
                     continue
                 sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"spurwerk-luecke:{a['id']}:{b['id']}")).upper()
                 if db().execute("SELECT 1 FROM strecken WHERE id=? UNION SELECT 1 FROM luecke_geloescht WHERE id=?", (sid, sid)).fetchone():
