@@ -865,7 +865,8 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"{datetime.now():%H:%M:%S} POST {url.path} von {self.client_address[0]}: {len(liste)} Einträge", flush=True)
             if url.path == "/api/hochladen":
                 n = hochladen(daten.get("strecken", []))
-                fusswege_verbinden(3)   # gleich mitnehmen, damit die App die Lücke sofort abholt
+                fusswege_verbinden(3)
+                autostart_ergaenzen(3)   # gleich mitnehmen, damit die App die Lücke sofort abholt
                 return self._send(200, {"ok": True, "anzahl": n})
             if url.path == "/api/linien_fein":
                 ids = [str(x) for x in daten.get("ids", [])][:600]
@@ -1065,11 +1066,60 @@ def fusswege_verbinden(tage):
     return neu
 
 
+def autostart_ergaenzen(tage):
+    """Autofahrt zu spät erkannt: Das Stück vom Parkplatz (Ende der letzten eigenen Autofahrt) bis zum ersten
+    GPS-Punkt über die Straße als geschätzte Strecke ergänzen. Bis 250 m macht das schon anfang_ergaenzen."""
+    try:
+        with _fuss_sperre:
+            zeilen = db().execute("SELECT id, quelle, start, ende, punkte FROM strecken WHERE art='auto' AND quelle != 'luecke' "
+                                  "AND start > ? ORDER BY start", (time.time() - tage * 86400,)).fetchall()
+            for a, b in zip(zeilen, zeilen[1:]):
+                if a["quelle"] != "app" or b["quelle"] != "app":
+                    continue
+                pa, pb = json.loads(a["punkte"] or "[]"), json.loads(b["punkte"] or "[]")
+                if not pa or not pb:
+                    continue
+                von, bis = pa[-1], pb[0]
+                luft = abstand(von, bis)
+                t0, t1 = a["ende"] or a["start"], b["start"]
+                if not (250 < luft <= 3000) or not (0 < t1 - t0 <= 3 * 86400):
+                    continue
+                sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"spurwerk-luecke:{a['id']}:{b['id']}")).upper()
+                if db().execute("SELECT 1 FROM strecken WHERE id=? UNION SELECT 1 FROM luecke_geloescht WHERE id=?", (sid, sid)).fetchone():
+                    continue
+                # Die ersten Punkte der Fahrt mitgeben, damit der Weg in der richtigen Fahrtrichtung ankommt
+                weiter = next((p for p in pb if abstand(bis, p) > 60), None)
+                try:
+                    weg = routen([von, bis, weiter] if weiter else [von, bis], "auto")
+                except (RuntimeError, OSError) as e:
+                    print("Autostart: kein Weg gefunden:", e, flush=True)
+                    continue
+                if weiter and len(weg) > 2:
+                    weg = weg[:min(range(len(weg)), key=lambda i: abstand(weg[i], bis)) + 1] + [(bis[0], bis[1])]
+                meter = laenge(weg)
+                info = f"{datetime.fromtimestamp(t1):%d.%m. %H:%M}, Luftlinie {luft:.0f} m, Weg {meter:.0f} m, Pause {(t1 - t0) / 60:.0f} min"
+                if len(weg) < 2 or meter > 2 * luft + 300 or meter / (t1 - t0) > 25:
+                    print("Autostart ausgelassen:", info, flush=True)
+                    continue
+                start = max(t0, t1 - meter / 9)
+                punkte = [[von[0], von[1], start], [bis[0], bis[1], t1]]
+                db().execute("INSERT OR IGNORE INTO strecken(id, art, start, ende, distanz, quelle, status, punkte, dichte, geaendert) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                             (sid, "auto", start, t1, meter, "luecke", "laeuft", json.dumps(punkte), luft, time.time()))
+                speichere_spur(sid, weg)
+                print("Autostart ergänzt:", info, flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("Autostart ergänzen fehlgeschlagen:", e, flush=True)
+
+
 def luecken_dauerhaft():
     fusswege_verbinden(60)
+    autostart_ergaenzen(60)
     tag_pruefen(f"{datetime.now():%Y-%m-%d}")
+    tag_pruefen("2026-12-22")
     while True:
         fusswege_verbinden(60)
+        autostart_ergaenzen(60)
         luecken_fuellen()
         time.sleep(6 * 3600)
 
